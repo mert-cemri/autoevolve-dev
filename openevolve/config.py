@@ -377,7 +377,7 @@ class Config:
 
         # Update top-level fields
         for key, value in config_dict.items():
-            if key not in ["llm", "prompt", "database", "evaluator", "evolution_trace"] and hasattr(config, key):
+            if key not in ["llm", "prompt", "database", "evaluator", "evolution_trace", "coach"] and hasattr(config, key):
                 setattr(config, key, value)
 
         # Update nested configs
@@ -402,6 +402,15 @@ class Config:
             config.evaluator = EvaluatorConfig(**config_dict["evaluator"])
         if "evolution_trace" in config_dict:
             config.evolution_trace = EvolutionTraceConfig(**config_dict["evolution_trace"])
+        
+        # Handle coach config (simple dict, not a dataclass)
+        if "coach" in config_dict:
+            # Store coach config as a simple object with attributes
+            class CoachConfig:
+                def __init__(self, coach_dict: Dict[str, Any]):
+                    for key, value in coach_dict.items():
+                        setattr(self, key, value)
+            config.coach = CoachConfig(config_dict["coach"])
 
         return config
 

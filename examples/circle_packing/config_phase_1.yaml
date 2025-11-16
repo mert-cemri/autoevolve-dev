@@ -5,14 +5,10 @@ log_level: "INFO"
 
 # LLM configuration
 llm:
-  primary_model: "google/gemini-2.0-flash-001"
-  # primary_model: "llama3.1-8b"
+  primary_model: "gpt-5"
   primary_model_weight: 0.8
-  secondary_model: "anthropic/claude-3.7-sonnet"
-  # secondary_model: "llama-4-scout-17b-16e-instruct"
+  secondary_model: "gpt-5-mini"
   secondary_model_weight: 0.2
-  api_base: "https://openrouter.ai/api/v1"
-  # api_base: "https://api.cerebras.ai/v1"
   temperature: 0.7
   top_p: 0.95
   max_tokens: 8192
@@ -54,3 +50,9 @@ evaluator:
 # Evolution settings
 diff_based_evolution: false  # Use full rewrites instead of diffs
 allow_full_rewrites: true    # Allow full rewrites for constructor functions
+
+# Coach configuration (stagnancy detection and hint generation)
+coach:
+  window: 10  # Wait 10 iterations before detecting stagnation
+  hint_iters: 3  # Use hint for 3 iterations after generation
+  model: "gpt-5"  # Model for coach hint generation

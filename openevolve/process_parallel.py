@@ -3,8 +3,10 @@ Process-based parallel controller for true parallelism
 """
 
 import asyncio
+import json
 import logging
 import multiprocessing as mp
+import os
 import pickle
 import signal
 import time
@@ -14,7 +16,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from openevolve.config import Config
+from openevolve.coach_helpers import generate_hint_simple, log_coach_event
 from openevolve.database import Program, ProgramDatabase
+from openevolve.stagnancy_detector import StagnancyDetector, log_stagnancy_event
 from openevolve.utils.metrics_utils import safe_numeric_average
 
 logger = logging.getLogger(__name__)
@@ -32,6 +36,7 @@ class SerializableResult:
     artifacts: Optional[Dict[str, Any]] = None
     iteration: int = 0
     error: Optional[str] = None
+    llm_plan: Optional[Dict[str, Any]] = None
 
 
 def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = None) -> None:
@@ -181,6 +186,134 @@ def _run_iteration_worker(
             feature_dimensions=db_snapshot.get("feature_dimensions", []),
         )
 
+        # Inject coach hint if available (only for iterations submitted after hint generation)
+        coach_hint = db_snapshot.get("coach_hint")
+        coach_hint_generated_at_iter = db_snapshot.get("coach_hint_generated_at_iter")
+        
+        import logging
+        worker_logger = logging.getLogger(__name__)
+        
+        # Debug: Log what we received in snapshot (to verify hint is passed correctly)
+        worker_logger.debug(
+            f"🔍 Worker iter {iteration}: snapshot has coach_hint={coach_hint is not None}, "
+            f"generated_at={coach_hint_generated_at_iter}"
+        )
+        
+        # Simple logic: if hint exists in snapshot, use it (means this iteration was submitted after hint generation)
+        hint_was_used = False
+        if coach_hint:
+            hint_text = coach_hint.get("hint", "")
+            if hint_text:
+                hint_was_used = True
+                worker_logger.info(
+                    f"✅ Coach hint AVAILABLE for iteration {iteration} "
+                    f"(hint was generated at iter {coach_hint_generated_at_iter})"
+                )
+                worker_logger.info(f"   💡 Hint: {hint_text}")
+                
+                # Inject the hint into the prompt
+                stable_iters = coach_hint.get("stagnant_iters", 0)
+                best_score = parent.metrics.get("combined_score", safe_numeric_average(parent.metrics))
+                
+                # Build marked stagnancy section - condition on breakthrough mode
+                is_breakthrough_mode = stable_iters >= 20
+                
+                if is_breakthrough_mode:
+                    # Breakthrough mode: emphasize trying fundamental changes while maintaining correctness
+                    stagnancy_section = f"""
+═══════════════════════════════════════════════════════════════════════════════
+🚨 BREAKTHROUGH MODE - LONG STAGNATION DETECTED
+═══════════════════════════════════════════════════════════════════════════════
+
+⚠️  CONTEXT:
+- Best program unchanged for {stable_iters} iterations (normal threshold: 10) - STUCK in local optimum
+- Incremental changes won't work - need FUNDAMENTAL approach change
+- Score: {best_score:.4f}
+
+💡 HINT SUGGESTION (FUNDAMENTAL CHANGE):
+{hint_text}
+
+🎯 YOUR GOAL:
+- CORRECTNESS FIRST: Preserve correctness above all else (broken code scores 0)
+- TRY THE HINT: This hint suggests a FUNDAMENTAL change - you should TRY to implement it (not just analyze)
+- BREAKTHROUGH NEEDED: Incremental tweaks won't work - need to explore this fundamental direction
+
+💡 IMPLEMENTATION STRATEGY:
+1. ANALYZE current code: What is the current approach? What makes it successful but limited?
+2. UNDERSTAND hint: The hint suggests a FUNDAMENTAL change (different strategy/algorithm/logic)
+   → It mentions SPECIFIC library/function/technique - use the EXACT thing mentioned
+   → This is a fundamental change, not incremental - be willing to try it
+3. DECIDE STRATEGY based on ACTUAL CODE:
+   → If hint suggests completely different approach → Consider REPLACING current approach with the hint's direction
+   → If hint suggests complementary fundamental change → ADD it as a new major component
+   → Base decision on what ACTUALLY exists in code, not assumptions
+4. PRESERVE CORRECTNESS: Keep correctness-critical parts, but be willing to change the core approach
+5. TRY IT: Implement the hint's SPECIFIC fundamental change
+   → Use the EXACT library/function/technique mentioned
+   → This is breakthrough mode - TRY the fundamental change suggested
+
+⚠️  AVOID:
+- Being too conservative (incremental tweaks won't work here)
+- Assuming current approach must be kept (fundamental change needed)
+- Sacrificing correctness (still preserve correctness, but try the fundamental change)
+
+═══════════════════════════════════════════════════════════════════════════════
+"""
+                else:
+                    # Normal stagnation: standard guidance
+                    stagnancy_section = f"""
+═══════════════════════════════════════════════════════════════════════════════
+⚠️  STAGNANCY DETECTED - BREAKTHROUGH OPPORTUNITY
+═══════════════════════════════════════════════════════════════════════════════
+
+Context:
+- Best program stable for {stable_iters} iterations (score: {best_score:.4f})
+- NO GAINS happening - consider exploring the hint suggestion below to potentially achieve BREAKTHROUGH improvements
+
+💡 HINT SUGGESTION:
+{hint_text}
+
+⚠️  IMPORTANT: This hint is a PROPOSAL/SUGGESTION to explore, NOT a command. Analyze first before implementing.
+
+🎯 YOUR GOAL:
+- CORRECTNESS FIRST: Preserve correctness above all else (broken code scores 0)
+- BREAKTHROUGH IMPROVEMENT: Consider exploring the hint suggestion to potentially achieve BREAKTHROUGH gains in the primary metric
+- ANALYZE FIRST: Identify what makes best program successful, then decide if/how to explore the hint
+
+💡 EXPLORATION STRATEGY:
+1. ANALYZE current code: What optimizations/approaches are currently in the code? What makes them successful?
+2. UNDERSTAND hint: The hint is SPECIFIC - it mentions exact libraries/functions/techniques (e.g., "scipy.optimize functions", "float32 data types", "scipy.signal functions", "numpy vectorized operations")
+   → Identify what SPECIFIC thing the hint suggests (e.g., if hint says "float32", it means use float32 dtype)
+   → The hint is SPECIFIC for a reason - use the EXACT thing mentioned
+3. DECIDE STRATEGY based on ACTUAL CODE: 
+   → Analyze what exists NOW (code may have changed due to parallel execution)
+   → If hint direction complements existing approach → ADD/ENHANCE it with the SPECIFIC thing mentioned
+   → If hint direction conflicts with existing approach → Consider REPLACING if it achieves breakthrough with the SPECIFIC thing mentioned
+   → If hint direction is new → ADD it as a new optimization path using the SPECIFIC thing mentioned
+   → Base decision on what ACTUALLY exists in code, not assumptions
+4. PRESERVE CORRECTNESS: Keep parts that ensure correctness - broken code scores 0
+5. EXPLORE: Apply the hint's SPECIFIC optimization direction to the current codebase appropriately
+   → Use the EXACT library/function/technique mentioned in the hint (e.g., if hint says "float32", use float32; if hint says "scipy.optimize", use scipy.optimize)
+   → The hint is SPECIFIC - implement the SPECIFIC thing it suggests
+
+⚠️  AVOID:
+- Following hint blindly without analyzing current code
+- Assuming what code exists (analyze actual code, not best program snapshot)
+- Sacrificing correctness for improvements
+- Minor tweaks that won't lead to meaningful gains
+- Making decisions based on outdated assumptions about code state
+
+═══════════════════════════════════════════════════════════════════════════════
+"""
+                # Prepend to user message
+                prompt["user"] = stagnancy_section + "\n" + prompt["user"]
+                worker_logger.info(f"💡 Coach hint INJECTED into prompt at iteration {iteration}")
+            else:
+                worker_logger.error(
+                    f"❌ ERROR: Iteration {iteration} has coach_hint structure but hint text is empty! "
+                    f"(generated at iter {coach_hint_generated_at_iter})"
+                )
+
         iteration_start = time.time()
 
         # Generate code modification (sync wrapper for async)
@@ -198,6 +331,27 @@ def _run_iteration_worker(
         # Check for None response
         if llm_response is None:
             return SerializableResult(error="LLM returned None response", iteration=iteration)
+
+        # Extract optional PLAN line (single-line JSON) if present
+        def _extract_plan(text: str):
+            """Extract PLAN JSON from LLM response, robust to missing/malformed PLAN"""
+            import json
+            try:
+                for line in text.splitlines():
+                    s = line.strip()
+                    if s.startswith("PLAN:"):
+                        payload = s[len("PLAN:"):].strip()
+                        if payload:
+                            try:
+                                return json.loads(payload)
+                            except json.JSONDecodeError:
+                                # If JSON parsing fails, return raw payload as dict
+                                return {"raw": payload}
+                return None
+            except Exception:
+                return None
+
+        llm_plan = _extract_plan(llm_response)
 
         # Parse response based on evolution mode
         if _worker_config.diff_based_evolution:
@@ -265,6 +419,7 @@ def _run_iteration_worker(
             llm_response=llm_response,
             artifacts=artifacts,
             iteration=iteration,
+            llm_plan=llm_plan,
         )
 
     except Exception as e:
@@ -290,7 +445,21 @@ class ProcessParallelController:
         self.num_workers = config.evaluator.parallel_evaluations
         self.num_islands = config.database.num_islands
 
-        logger.info(f"Initialized process parallel controller with {self.num_workers} workers")
+        # Stagnancy detection
+        try:
+            stagnancy_window = getattr(getattr(config, "coach", None), "window", 10) if hasattr(config, "coach") else 10
+            self.stagnancy_detector = StagnancyDetector(window_size=stagnancy_window)
+            logger.info(f"Stagnancy detector initialized (window_size={stagnancy_window})")
+        except Exception as e:
+            logger.warning(f"Failed to initialize stagnancy detector: {e}, using default window=10")
+            self.stagnancy_detector = StagnancyDetector(window_size=10)
+
+        # Coach state (hint generation)
+        self._coach_hint: Optional[Dict[str, Any]] = None
+        self._coach_hint_generated_at_iter: Optional[int] = None
+        self._coach_hint_iters: int = getattr(getattr(config, "coach", None), "hint_iters", 3) if hasattr(config, "coach") else 3
+        self._hint_remaining_uses: int = 0  # Track how many more submissions should get this hint
+        self._iterations_with_hint: dict[int, Dict[str, Any]] = {}  # Track which iterations received hints: {iteration: {hint_info}}
 
     def _serialize_config(self, config: Config) -> dict:
         """Serialize config object to a dictionary that can be pickled"""
@@ -363,12 +532,54 @@ class ProcessParallelController:
     def _create_database_snapshot(self) -> Dict[str, Any]:
         """Create a serializable snapshot of the database state"""
         # Only include necessary data for workers
+        # Include coach hint ONLY if we have remaining uses (ensures next hint_iters submissions get it)
+        # CRITICAL: This is called from main thread only, so no race conditions, but we still
+        # need to ensure exactly hint_iters workers get the hint
+        include_hint = False
+        coach_hint_copy = None
+        
+        if self._coach_hint is not None and self._hint_remaining_uses > 0:
+            include_hint = True
+            # Copy hint BEFORE decrementing/clearing (so we have the hint even if we clear it)
+            import copy
+            coach_hint_copy = copy.deepcopy(self._coach_hint)
+            # Store remaining uses before decrementing (for logging)
+            uses_before = self._hint_remaining_uses
+            # Get generated_at_iter with fallback to hint dict (defensive programming)
+            hint_gen_iter = self._coach_hint_generated_at_iter
+            if hint_gen_iter is None and coach_hint_copy:
+                # Fallback: try to get from hint dict itself (shouldn't happen, but be defensive)
+                hint_gen_iter = coach_hint_copy.get("generated_at_iter")
+            # Decrement immediately (atomic operation in Python - GIL ensures thread safety)
+            # This ensures exactly hint_iters snapshots will include the hint
+            self._hint_remaining_uses -= 1
+            logger.debug(
+                f"📊 Hint included in snapshot, remaining uses: {uses_before} -> {self._hint_remaining_uses} "
+                f"(hint generated at iter {hint_gen_iter})"
+            )
+            # Clear hint if no more uses remaining
+            if self._hint_remaining_uses <= 0:
+                logger.info(
+                    f"🔄 Coach hint exhausted (all {self._coach_hint_iters} uses consumed, "
+                    f"hint was generated at iter {hint_gen_iter})"
+                )
+                self._coach_hint = None
+                self._coach_hint_generated_at_iter = None
+                self._hint_remaining_uses = 0
+                # Don't clear _iterations_with_hint - iterations that already received hints should still log hint_used
+                # The dict stores hint info, so we can log even after hint is cleared
+        else:
+            hint_gen_iter = None
+        
         snapshot = {
             "programs": {pid: prog.to_dict() for pid, prog in self.database.programs.items()},
             "islands": [list(island) for island in self.database.islands],
             "current_island": self.database.current_island,
             "feature_dimensions": self.database.config.feature_dimensions,
             "artifacts": {},  # Will be populated selectively
+            "coach_hint": coach_hint_copy,  # Include coach hint copy only if remaining uses > 0
+            "coach_hint_generated_at_iter": hint_gen_iter if include_hint else None,
+            "coach_hint_iters": self._coach_hint_iters,
         }
 
         # Include artifacts for programs that might be selected
@@ -469,6 +680,51 @@ class ProcessParallelController:
 
                 if result.error:
                     logger.warning(f"Iteration {completed_iteration} error: {result.error}")
+                    # Log error to intent_log.jsonl even when iteration fails early
+                    try:
+                        # Infer log_dir from config or logging handlers (similar to score plotting)
+                        log_dir = getattr(self.config, "log_dir", None)
+                        if not log_dir:
+                            # Try to infer from logging handlers
+                            import logging
+                            for handler in logging.root.handlers:
+                                if isinstance(handler, logging.FileHandler):
+                                    log_file = handler.baseFilename
+                                    log_dir = os.path.dirname(log_file)
+                                    break
+                        # If still not found, try to infer from current working directory structure
+                        if not log_dir:
+                            # Look for any "logs" subdirectory in common output locations
+                            cwd = os.getcwd()
+                            possible_paths = []
+                            # Check current directory and parent for any output/logs structure
+                            for base in [cwd, os.path.dirname(cwd)]:
+                                # Look for common patterns: */logs, */output/logs
+                                for pattern in ["logs", "output/logs"]:
+                                    path = os.path.join(base, pattern)
+                                    if os.path.isdir(path):
+                                        possible_paths.append(path)
+                            # Use first found path
+                            if possible_paths:
+                                log_dir = possible_paths[0]
+                        
+                        if log_dir:
+                            os.makedirs(log_dir, exist_ok=True)
+                            intent_log_path = os.path.join(log_dir, "intent_log.jsonl")
+                            entry = {
+                                "iteration": completed_iteration,
+                                "parent_id": result.parent_id if result.parent_id else None,
+                                "child_id": None,
+                                "intent": result.llm_plan if result.llm_plan is not None else {},
+                                "validator_output": {"error": result.error},
+                                "primary_metric": "",
+                                "primary_metric_delta": 0.0,
+                                "timestamp": time.time(),
+                            }
+                            with open(intent_log_path, "a", encoding="utf-8") as f:
+                                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                    except Exception as e:
+                        logger.debug(f"Intent log append failed for error case: {e}")
                 elif result.child_program_dict:
                     # Reconstruct program from dict
                     child_program = Program(**result.child_program_dict)
@@ -480,6 +736,110 @@ class ProcessParallelController:
                     # Store artifacts
                     if result.artifacts:
                         self.database.store_artifacts(child_program.id, result.artifacts)
+                    
+                    # Log intent to intent_log.jsonl
+                    try:
+                        # Infer log_dir from config or logging handlers (similar to score plotting)
+                        log_dir = getattr(self.config, "log_dir", None)
+                        if not log_dir:
+                            # Try to infer from logging handlers
+                            import logging
+                            for handler in logging.root.handlers:
+                                if isinstance(handler, logging.FileHandler):
+                                    log_file = handler.baseFilename
+                                    log_dir = os.path.dirname(log_file)
+                                    break
+                        # If still not found, try common location
+                        if not log_dir:
+                            # Try to infer from current working directory structure
+                            # Look for any "logs" subdirectory in common output locations
+                            cwd = os.getcwd()
+                            possible_paths = []
+                            # Check current directory and parent for any output/logs structure
+                            for base in [cwd, os.path.dirname(cwd)]:
+                                # Look for common patterns: */logs, */output/logs
+                                for pattern in ["logs", "output/logs"]:
+                                    path = os.path.join(base, pattern)
+                                    if os.path.isdir(path):
+                                        possible_paths.append(path)
+                            # Use first found path
+                            if possible_paths:
+                                log_dir = possible_paths[0]
+                        
+                        if log_dir:
+                            os.makedirs(log_dir, exist_ok=True)
+                            intent_log_path = os.path.join(log_dir, "intent_log.jsonl")
+                            
+                            # Build validator_output: include metrics and error info from artifacts
+                            validator_output = child_program.metrics.copy() if child_program.metrics else {}
+                            if result.artifacts:
+                                # Extract error info from artifacts (general, no hardcoding)
+                                error_message = None
+                                if "error" in result.artifacts:
+                                    error_message = str(result.artifacts["error"])
+                                elif "stderr" in result.artifacts:
+                                    error_message = str(result.artifacts["stderr"])
+                                # Also check for any key that might contain error message
+                                if not error_message:
+                                    for key in ["error_message", "exception", "failure_reason"]:
+                                        if key in result.artifacts:
+                                            error_message = str(result.artifacts[key])
+                                            break
+                                
+                                if error_message:
+                                    validator_output["error_message"] = error_message
+                                
+                                if "traceback" in result.artifacts:
+                                    validator_output["error_traceback"] = str(result.artifacts["traceback"])
+                                
+                                # Extract error type if available
+                                if "error_type" in result.artifacts:
+                                    validator_output["error_type"] = str(result.artifacts["error_type"])
+                                elif error_message:
+                                    # Try to infer error type from error message
+                                    import re
+                                    error_type_match = re.search(r'^(\w+Error|\w+Exception|TimeoutError|Timeout)', error_message)
+                                    if not error_type_match and "traceback" in result.artifacts:
+                                        traceback_str = str(result.artifacts["traceback"])
+                                        error_type_match = re.search(r'(\w+Error|\w+Exception|TimeoutError):', traceback_str)
+                                    if error_type_match:
+                                        validator_output["error_type"] = error_type_match.group(1)
+                            
+                            # Calculate primary_metric and primary_metric_delta
+                            # Only set if explicitly in metadata - don't guess/assume
+                            primary_metric = ""
+                            primary_metric_delta = 0.0
+                            try:
+                                # Only use primary metric if explicitly set in metadata
+                                # Don't infer/guess - let the coach determine from full validator_output
+                                primary_metric = child_program.metadata.get("primary_metric", "")
+                                primary_metric_delta = child_program.metadata.get("primary_metric_delta", 0.0)
+                                
+                                # If primary_metric is set, calculate delta if we have parent
+                                if primary_metric and result.parent_id:
+                                    parent_program = self.database.get(result.parent_id)
+                                    if parent_program and parent_program.metrics:
+                                        parent_val = parent_program.metrics.get(primary_metric, 0.0)
+                                        child_val = child_program.metrics.get(primary_metric, 0.0)
+                                        if isinstance(parent_val, (int, float)) and isinstance(child_val, (int, float)):
+                                            primary_metric_delta = child_val - parent_val
+                            except Exception:
+                                pass  # If calculation fails, use defaults (empty string, 0.0)
+                            
+                            entry = {
+                                "iteration": completed_iteration,
+                                "parent_id": result.parent_id,
+                                "child_id": child_program.id,
+                                "intent": result.llm_plan if result.llm_plan is not None else {},
+                                "validator_output": validator_output,
+                                "primary_metric": primary_metric,
+                                "primary_metric_delta": primary_metric_delta,
+                                "timestamp": time.time(),
+                            }
+                            with open(intent_log_path, "a", encoding="utf-8") as f:
+                                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                    except Exception as e:
+                        logger.debug(f"Intent log append failed: {e}")
                     
                     # Log evolution trace
                     if self.evolution_tracer:
@@ -568,12 +928,220 @@ class ProcessParallelController:
                             )
                             self._warned_about_combined_score = True
 
+                    # Check if this iteration used a hint (log prominently in main log for visibility)
+                    if completed_iteration in self._iterations_with_hint:
+                        hint_info = self._iterations_with_hint[completed_iteration]
+                        hint_gen_iter = hint_info.get("hint_generated_at_iter")
+                        hint_text = hint_info.get("hint", "")
+                        logger.info(
+                            f"✅✅✅ Iteration {completed_iteration} COMPLETED - USED HINT from iter {hint_gen_iter} ✅✅✅"
+                        )
+                        logger.info(
+                            f"   💡 Hint used: {hint_text[:150]}{'...' if len(hint_text) > 150 else ''}"
+                        )
+                    
                     # Check for new best
-                    if self.database.best_program_id == child_program.id:
+                    best_changed = self.database.best_program_id == child_program.id
+                    if best_changed:
                         logger.info(
                             f"🌟 New best solution found at iteration {completed_iteration}: "
                             f"{child_program.id}"
                         )
+
+                    # Update stagnancy detection
+                    try:
+                        current_best_id = getattr(self.database, "best_program_id", None)
+                        current_best_score = None
+                        if current_best_id and child_program.metrics:
+                            # Try to get combined_score, fallback to safe average
+                            try:
+                                if "combined_score" in child_program.metrics:
+                                    current_best_score = float(child_program.metrics["combined_score"])
+                                else:
+                                    current_best_score = safe_numeric_average(child_program.metrics)
+                            except (ValueError, TypeError) as e:
+                                logger.debug(f"Could not extract best score for stagnancy detection: {e}")
+                                current_best_score = None
+
+                        stagnancy_status = self.stagnancy_detector.update(current_best_id, current_best_score)
+
+                        # Log stagnancy update
+                        log_dir = getattr(self.config, "log_dir", None)
+                        if not log_dir:
+                            # Try to infer from logging handlers
+                            root_logger = logging.getLogger()
+                            for handler in root_logger.handlers:
+                                if isinstance(handler, logging.FileHandler):
+                                    log_dir = os.path.dirname(handler.baseFilename)
+                                    break
+                        
+                        # Log to file (silently skip if log_dir not found)
+                        if not log_dir:
+                            logger.debug("Stagnancy events will not be logged (log_dir not found)")
+
+                        # Determine event type and reason
+                        if stagnancy_status["stagnant"]:
+                            event_type = "plateau_detected"
+                            reason = f"Best program unchanged for {stagnancy_status['stable_iters']} iterations (threshold: {stagnancy_status['window_size']})"
+                            logger.warning(
+                                f"⚠️  Stagnancy detected at iteration {completed_iteration}: {reason}"
+                            )
+                            
+                            # Generate coach hint when stagnancy is first detected
+                            if self._coach_hint_generated_at_iter is None:
+                                try:
+                                    logger.info(f"📊 Generating coach hint at iteration {completed_iteration}...")
+                                    # Infer output_dir from log_dir (for task context only)
+                                    output_dir = None
+                                    if log_dir:
+                                        output_dir = os.path.dirname(log_dir.rstrip(os.sep))
+                                    
+                                    # Get best program from database (source of truth)
+                                    best_program = None
+                                    best_program_id = stagnancy_status.get("best_id")
+                                    if best_program_id:
+                                        best_program = self.database.get(best_program_id)
+                                    
+                                    hint_result = generate_hint_simple(
+                                        stagnancy_status=stagnancy_status,
+                                        iteration=completed_iteration,
+                                        best_program_id=best_program_id,
+                                        best_score=stagnancy_status.get("best_score"),
+                                        log_dir=log_dir,
+                                        output_dir=output_dir,
+                                        config=self.config,
+                                        best_program=best_program,
+                                    )
+                                    
+                                    # Only store hint if it's non-empty (LLM may return no_action or stagnant=false)
+                                    hint_text = hint_result.get("hint", "").strip()
+                                    if hint_text:
+                                        self._coach_hint = hint_result
+                                        self._coach_hint_generated_at_iter = completed_iteration
+                                        self._hint_remaining_uses = self._coach_hint_iters  # Track remaining uses
+                                        
+                                        # IMPORTANT: The hint will be used by the NEXT hint_iters SUBMISSIONS,
+                                        # not specific iteration numbers. This is because:
+                                        # 1. Hint generation happens AFTER an iteration completes
+                                        # 2. Future iterations may already be submitted/running
+                                        # 3. The counter (_hint_remaining_uses) ensures exactly hint_iters
+                                        #    future submissions get the hint, regardless of iteration numbers
+                                        
+                                        # Log hint generation (note: actual usage depends on submission order, not iteration numbers)
+                                        log_coach_event(
+                                            log_dir,
+                                            "hint_generated",
+                                            iteration=completed_iteration,
+                                            metadata={
+                                                "hint": hint_text,
+                                                "stagnant_iters": hint_result.get("stagnant_iters"),
+                                                "best_id": stagnancy_status.get("best_id"),
+                                                "best_score": stagnancy_status.get("best_score"),
+                                                "hint_iters": self._coach_hint_iters,
+                                                "note": "Hint will be used by next N submissions (not specific iteration numbers, due to parallel execution)",
+                                            },
+                                        )
+                                        logger.info(
+                                            f"✅ Coach hint generated at iteration {completed_iteration}: {hint_text[:80]}...\n"
+                                            f"   💡 Hint will be given to the next {self._coach_hint_iters} submissions "
+                                            f"(submissions happen as iterations complete, so actual iteration numbers may vary)"
+                                        )
+                                    else:
+                                        # LLM returned no_action or stagnant=false, don't store hint
+                                        logger.info(
+                                            f"ℹ️  Coach returned no_action or stagnant=false at iteration {completed_iteration}, "
+                                            f"no hint will be provided"
+                                        )
+                                except Exception as e:
+                                    logger.warning(f"Failed to generate coach hint: {e}")
+                        elif best_changed:
+                            event_type = "best_changed"
+                            reason = "New best program found, stagnancy counter reset"
+                            logger.debug(
+                                f"Best program changed at iteration {completed_iteration}, "
+                                f"resetting stagnancy counter"
+                            )
+                            
+                            # Clear coach hint when best program changes (breakthrough)
+                            if self._coach_hint is not None:
+                                hint_gen_iter = self._coach_hint_generated_at_iter
+                                remaining = self._hint_remaining_uses
+                                logger.info(f"🔄 Clearing coach hint at iteration {completed_iteration} (new best found, {remaining} uses remaining)")
+                                log_coach_event(
+                                    log_dir,
+                                    "hint_cleared",
+                                    iteration=completed_iteration,
+                                    metadata={
+                                        "reason": "new_best_program",
+                                        "hint_generated_at_iter": hint_gen_iter,
+                                        "remaining_uses": remaining,
+                                    },
+                                )
+                                self._coach_hint = None
+                                self._coach_hint_generated_at_iter = None
+                                self._hint_remaining_uses = 0
+                        else:
+                            event_type = "monitoring"
+                            remaining = stagnancy_status['window_size'] - stagnancy_status['stable_iters']
+                            reason = f"Best program unchanged for {stagnancy_status['stable_iters']} iterations (need {remaining} more to trigger stagnation)"
+
+                        # Always log every iteration with full details
+                        log_stagnancy_event(
+                            log_dir,
+                            event_type,
+                            stagnancy_status,
+                            iteration=completed_iteration,
+                            metadata={
+                                "best_changed": best_changed,
+                                "reason": reason,
+                            },
+                        )
+                    except Exception as e:
+                        logger.debug(f"Stagnancy detection failed: {e}")
+                    
+                    # Log hint_used for iterations that actually received hints (outside stagnancy block to ensure it always runs)
+                    # CRITICAL: Track actual hint delivery, not theoretical iteration ranges, since parallel execution
+                    # means hints go to the next N submissions, not specific iteration numbers.
+                    if log_dir:
+                        try:
+                            # Check if this iteration actually received a hint (tracked when snapshot was created)
+                            if completed_iteration in self._iterations_with_hint:
+                                # This iteration actually received a hint in its snapshot
+                                hint_info = self._iterations_with_hint[completed_iteration]
+                                hint_gen_iter = hint_info.get("hint_generated_at_iter")
+                                hint_text = hint_info.get("hint", "")
+                                
+                                # Get remaining uses (0 if hint was cleared, otherwise current value)
+                                remaining_uses = self._hint_remaining_uses if self._coach_hint is not None else 0
+                                
+                                # Log hint_used event with stored hint info (works even if hint was cleared)
+                                log_coach_event(
+                                    log_dir,
+                                    "hint_used",
+                                    iteration=completed_iteration,
+                                    metadata={
+                                        "hint_generated_at_iter": hint_gen_iter,
+                                        "hint": hint_text,
+                                        "remaining_uses_at_completion": remaining_uses,
+                                        "hint_was_cleared": self._coach_hint is None,
+                                    },
+                                )
+                                
+                                # Log to main log for visibility (already logged above, but this is for main log clarity)
+                                logger.info(
+                                    f"📝 Logged hint_used event: Iteration {completed_iteration} used hint from iter {hint_gen_iter}"
+                                )
+                                
+                                # Remove from tracking dict (already logged)
+                                del self._iterations_with_hint[completed_iteration]
+                        except Exception as e:
+                            logger.debug(f"Hint used logging failed: {e}")
+
+                    # Update score plot
+                    try:
+                        self._update_score_plot(completed_iteration, child_program)
+                    except Exception:
+                        pass  # Silently ignore plotting errors
 
                     # Checkpoint callback
                     # Don't checkpoint at iteration 0 (that's just the initial program)
@@ -687,6 +1255,13 @@ class ProcessParallelController:
             logger.info("✅ Evolution completed - Shutdown requested")
         else:
             logger.info("✅ Evolution completed - Maximum iterations reached")
+        
+        # Log summary of hint usage (if any iterations with hints are still pending)
+        if self._iterations_with_hint:
+            logger.warning(
+                f"⚠️  Note: {len(self._iterations_with_hint)} iterations were submitted with hints but haven't completed yet: "
+                f"{sorted(self._iterations_with_hint.keys())}"
+            )
 
         return self.database.get_best_program()
 
@@ -708,6 +1283,24 @@ class ProcessParallelController:
             # Create database snapshot
             db_snapshot = self._create_database_snapshot()
             db_snapshot["sampling_island"] = target_island  # Mark which island this is for
+            
+            # Log if hint is in snapshot (for verification)
+            if db_snapshot.get("coach_hint"):
+                hint_gen_iter = db_snapshot.get("coach_hint_generated_at_iter")
+                remaining_uses = self._hint_remaining_uses  # After decrement in snapshot creation
+                # Track this iteration as one that received the hint (for accurate hint_used logging)
+                # Store hint info so we can log it even if hint is cleared before iteration completes
+                coach_hint = db_snapshot.get("coach_hint")
+                hint_text = coach_hint.get("hint", "") if coach_hint else ""
+                self._iterations_with_hint[iteration] = {
+                    "hint_generated_at_iter": hint_gen_iter,
+                    "hint": hint_text,
+                }
+                logger.info(
+                    f"📤 Iteration {iteration} SUBMITTED with hint from iter {hint_gen_iter} "
+                    f"(remaining uses: {remaining_uses}) - Will log 'hint_used' when iteration completes"
+                )
+                logger.debug(f"   💡 Hint preview: {hint_text[:80]}{'...' if len(hint_text) > 80 else ''}")
 
             # Submit to process pool
             future = self.executor.submit(
@@ -723,3 +1316,120 @@ class ProcessParallelController:
         except Exception as e:
             logger.error(f"Error submitting iteration {iteration}: {e}")
             return None
+
+    def _update_score_plot(self, iteration: Optional[int], child_program: "Program") -> None:
+        """
+        Append current iteration score to scores.csv and refresh score_plot.png (iters vs best score).
+        Designed to be lightweight; silently no-op if matplotlib is unavailable.
+        """
+        # Try to get log_dir from config first
+        log_dir = getattr(self.config, "log_dir", None)
+        # If not set, try to infer from logging handlers
+        if not log_dir:
+            root_logger = logging.getLogger()
+            for handler in root_logger.handlers:
+                if isinstance(handler, logging.FileHandler):
+                    log_file = handler.baseFilename
+                    log_dir = os.path.dirname(log_file)
+                    break
+        # If still not found, try default location relative to current working directory
+        if not log_dir:
+            # Try to find openevolve_output/logs in current or parent directories
+            cwd = os.getcwd()
+            for base in [cwd, os.path.dirname(cwd)]:
+                candidate = os.path.join(base, "openevolve_output", "logs")
+                if os.path.isdir(candidate):
+                    log_dir = candidate
+                    break
+        if not log_dir:
+            return
+        try:
+            os.makedirs(log_dir, exist_ok=True)
+        except Exception:
+            return
+        # Extract scores
+        latest_score = None
+        try:
+            if isinstance(child_program.metrics, dict) and "combined_score" in child_program.metrics:
+                latest_score = float(child_program.metrics["combined_score"])
+        except Exception:
+            latest_score = None
+        if iteration is None or latest_score is None:
+            return
+        # CSV path
+        csv_path = os.path.join(log_dir, "scores.csv")
+        rows: List[Dict[str, Any]] = []
+        # Load existing rows
+        if os.path.isfile(csv_path):
+            try:
+                with open(csv_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith("iteration,"):
+                            continue
+                        parts = line.split(",")
+                        if len(parts) >= 3:
+                            try:
+                                rows.append({
+                                    "iteration": int(parts[0]),
+                                    "latest_score": float(parts[1]),
+                                    "best_score": float(parts[2]),
+                                })
+                            except Exception:
+                                continue
+            except Exception:
+                rows = []
+        # Compute best so far
+        prev_best = max((r["best_score"] for r in rows), default=float("-inf"))
+        best_score = max(prev_best, latest_score if latest_score is not None else float("-inf"))
+        # Append current row
+        rows.append({"iteration": int(iteration), "latest_score": latest_score, "best_score": best_score})
+        # Rewrite CSV
+        try:
+            with open(csv_path, "w", encoding="utf-8") as f:
+                f.write("iteration,latest_score,best_score\n")
+                for r in rows:
+                    f.write(f'{r["iteration"]},{r["latest_score"]},{r["best_score"]}\n')
+        except Exception:
+            pass
+        # Try plotting (matplotlib optional)
+        try:
+            import matplotlib
+            matplotlib.use("Agg")  # non-interactive backend
+            import matplotlib.pyplot as plt  # type: ignore
+            import numpy as np  # type: ignore
+        except Exception:
+            return
+        try:
+            xs = np.array([r["iteration"] for r in rows], dtype=float)
+            ys_best = np.array([r["best_score"] for r in rows], dtype=float)
+            ys_latest = np.array([r["latest_score"] for r in rows], dtype=float)
+            fig, ax = plt.subplots(figsize=(6, 3.5), dpi=150)
+            # Scatter-only, clearly distinct dots for best vs latest
+            ax.scatter(xs, ys_best, label="best_score", s=22, c="#1f77b4", edgecolors="#1f77b4", zorder=3)
+            ax.scatter(xs, ys_latest, label="latest_score", s=18, facecolors="none", edgecolors="#ff7f0e", zorder=2)
+            # Annotate simple slope over last window points (best curve)
+            window = 10  # Simple default window for slope calculation
+            if len(xs) >= window:
+                xw = xs[-window:]
+                yw = ys_best[-window:]
+                try:
+                    # linear fit slope
+                    coeffs = np.polyfit(xw, yw, 1)
+                    slope = coeffs[0]
+                    ax.set_title(f"Score vs Iteration (best)  |  last-{window} slope: {slope:+.4f}", fontsize=9)
+                except Exception:
+                    ax.set_title("Score vs Iteration (best)", fontsize=9)
+            else:
+                ax.set_title("Score vs Iteration (best)", fontsize=9)
+            ax.set_xlabel("Iteration")
+            ax.set_ylabel("Combined Score")
+            ax.grid(True, alpha=0.2, linestyle="--", linewidth=0.5)
+            ax.legend(loc="best", fontsize=8)
+            fig.tight_layout()
+            plot_path = os.path.join(log_dir, "score_plot.png")
+            fig.savefig(plot_path)
+            plt.close(fig)
+        except Exception:
+            # ignore plotting errors
+            pass

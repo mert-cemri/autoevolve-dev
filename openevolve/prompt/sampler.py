@@ -148,6 +148,27 @@ class PromptSampler:
             **kwargs,
         )
 
+        # Append PLAN footer to capture LLM intent (for diff-based, PLAN comes before diffs)
+        if diff_based_evolution:
+            plan_footer = (
+                "\n\n"
+                "Output format:\n"
+                "PLAN: {{\"action\": \"<very brief plan>\", \"rationale\": \"<why this should improve>\"}}\n"
+                "Then provide your SEARCH/REPLACE diffs as shown above.\n"
+            )
+        else:
+            plan_footer = (
+                "\n\n"
+                "Output format:\n"
+                "PLAN: {{\"action\": \"<very brief plan>\", \"rationale\": \"<why this should improve>\"}}\n"
+                "CODE:\n"
+                "```{language}\n"
+                "<your complete program/code here>\n"
+                "```\n"
+            ).format(language=language)
+        
+        user_message = user_message + plan_footer
+
         return {
             "system": system_message,
             "user": user_message,

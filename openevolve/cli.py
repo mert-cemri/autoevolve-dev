@@ -7,10 +7,12 @@ import asyncio
 import logging
 import os
 import sys
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from openevolve import OpenEvolve
 from openevolve.config import Config, load_config
+from openevolve.analyze_task_optimization import analyze_task_directory
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,40 @@ async def main_async() -> int:
     if not os.path.exists(args.evaluation_file):
         print(f"Error: Evaluation file '{args.evaluation_file}' not found")
         return 1
+
+    # Determine task directory (directory containing initial_program)
+    task_dir = os.path.dirname(os.path.abspath(args.initial_program))
+    
+    # Run task optimization analysis at the beginning
+    print(f"\n🔍 Analyzing task optimization for: {task_dir}")
+    try:
+        analysis_result = analyze_task_directory(task_dir)
+        
+        if not analysis_result.get("success", False):
+            error_msg = analysis_result.get("error", "Unknown error")
+            print(f"❌ Task optimization analysis failed: {error_msg}")
+            assert False, f"Task optimization analysis failed: {error_msg}"
+        
+        # Write the result to file (same logic as main() in analyze_task_optimization.py)
+        import json
+        output_dir = os.path.join(task_dir, "openevolve_output", "logs")
+        os.makedirs(output_dir, exist_ok=True)
+        output_file = os.path.join(output_dir, "task_optimization_summary.json")
+        
+        with open(output_file, 'w', encoding='utf-8') as f:
+            json.dump(analysis_result, f, indent=2, ensure_ascii=False)
+        
+        # Verify the output file was created
+        if not os.path.exists(output_file):
+            assert False, f"Task optimization summary file was not created at: {output_file}"
+        
+        print(f"✅ Task optimization analysis complete: {output_file}")
+        
+    except Exception as e:
+        print(f"❌ Failed to run task optimization analysis: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        assert False, f"Task optimization analysis failed with exception: {str(e)}"
 
     # Create config object with command-line overrides
     config = None
