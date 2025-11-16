@@ -37,22 +37,22 @@ Pre-analysis script that determines what metrics matter for optimization:
 
 ## Configuration
 
-Add the `coach` section to your `config.yaml`:
+Add the `coach` section to your `config.yaml` to enable coach:
 
 ```yaml
 coach:
-  enabled: true          # Enable coach (default: false)
   window: 10            # Iterations without improvement before triggering (default: 10)
-  hint_iters: 3         # How many iterations to use the hint (default: 2)
+  hint_iters: 3         # How many iterations to use the hint (default: 3)
   model: "gpt-5-mini"   # LLM model for hint generation (default: "gpt-5-mini")
 ```
 
+**Note**: Coach is enabled by simply including the `coach` section. To disable coach, omit this section entirely.
+
 ### Configuration Parameters
 
-- **`enabled`**: Set to `true` to enable coach functionality
-- **`window`**: Number of iterations without a new best program before stagnation is detected
-- **`hint_iters`**: Number of future submissions that will receive the generated hint
-- **`model`**: LLM model to use for hint generation (should be a reasoning-capable model like `gpt-5` or `gpt-5-mini`)
+- **`window`**: Number of iterations without a new best program before stagnation is detected (default: 10)
+- **`hint_iters`**: Number of future submissions that will receive the generated hint (default: 3)
+- **`model`**: LLM model to use for hint generation (default: "gpt-5-mini", should be a reasoning-capable model like `gpt-5` or `gpt-5-mini`)
 
 ## Usage
 
@@ -66,13 +66,12 @@ python -m openevolve.analyze_task_optimization <task_directory>
 
 This creates `task_optimization_summary.json` in `openevolve_output/logs/` which Coach uses to understand what metrics matter.
 
-### Step 2: Enable Coach in Config
+### Step 2: Add Coach Config
 
-Add the `coach` section to your `config.yaml` with `enabled: true`:
+Add the `coach` section to your `config.yaml`:
 
 ```yaml
 coach:
-  enabled: true
   window: 10
   hint_iters: 3
   model: "gpt-5-mini"
@@ -113,7 +112,6 @@ evaluator:
 
 # Coach configuration
 coach:
-  enabled: true
   window: 10      # Trigger after 10 iterations without improvement
   hint_iters: 3   # Use hint for 3 future submissions
   model: "gpt-5-mini"
