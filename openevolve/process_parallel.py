@@ -166,105 +166,246 @@ def _run_iteration_worker(
         # Best programs only (for previous attempts section, focused on top performers)
         best_programs_only = island_programs[: _worker_config.prompt.num_top_programs]
 
-        # Build prompt
-        prompt = _worker_prompt_sampler.build_prompt(
-            current_program=parent.code,
-            parent_program=parent.code,
-            program_metrics=parent.metrics,
-            previous_programs=[p.to_dict() for p in best_programs_only],
-            top_programs=[p.to_dict() for p in programs_for_prompt],
-            inspirations=[p.to_dict() for p in inspirations],
-            language=_worker_config.language,
-            evolution_round=iteration,
-            diff_based_evolution=_worker_config.diff_based_evolution,
-            program_artifacts=parent_artifacts,
-            feature_dimensions=db_snapshot.get("feature_dimensions", []),
-        )
-
         iteration_start = time.time()
-
-        # Generate code modification (sync wrapper for async)
-        try:
-            llm_response = asyncio.run(
-                _worker_llm_ensemble.generate_with_context(
-                    system_message=prompt["system"],
-                    messages=[{"role": "user", "content": prompt["user"]}],
-                )
+        
+        # Retry configuration - only retry if flag is set (> 0)
+        max_retries = _worker_config.retry_on_fail if hasattr(_worker_config, 'retry_on_fail') else 0
+        retry_count = 0
+        last_error = None
+        failed_code = None
+        failed_artifacts = None
+        
+        # Log retry configuration if enabled
+        if max_retries > 0:
+            logger.info(f"Retry mechanism enabled: will retry up to {max_retries} times on failure (iteration {iteration})")
+        
+        # Retry loop - only executes if max_retries > 0
+        while retry_count <= max_retries:
+            # Build prompt (with retry context if retrying)
+            retry_context = ""
+            if retry_count > 0:
+                retry_context = f"\n\n## Previous Attempt Failed (Retry {retry_count}/{max_retries})\n"
+                
+                if failed_code:
+                    # Include failed code and error in prompt for retry
+                    error_type = failed_artifacts.get("error_type", "Error") if failed_artifacts else "Error"
+                    error_msg = failed_artifacts.get("stderr") or failed_artifacts.get("error") or last_error if failed_artifacts else last_error
+                    traceback_info = failed_artifacts.get("traceback", "") if failed_artifacts else ""
+                    
+                    retry_context += f"The previous attempt generated code that failed with an error.\n\n"
+                    retry_context += f"### Generated Code (Failed):\n```{_worker_config.language}\n{failed_code}\n```\n\n"
+                    retry_context += f"### Error Details:\n"
+                    retry_context += f"- Error Type: {error_type}\n"
+                    if error_msg:
+                        retry_context += f"- Error Message: {error_msg[:500]}\n"  # Limit length
+                    if traceback_info:
+                        retry_context += f"- Traceback:\n```\n{traceback_info[:1000]}\n```\n"  # Limit length
+                    retry_context += f"\n### Task:\nFix the code above to resolve the error. Make targeted fixes to address the specific issue.\n"
+                else:
+                    # No code was produced (parse error, no diff, etc.)
+                    retry_context += f"The previous attempt failed: {last_error or 'No valid code/diff produced'}\n"
+                    retry_context += f"Please generate valid code this time.\n"
+            
+            prompt = _worker_prompt_sampler.build_prompt(
+                current_program=parent.code,
+                parent_program=parent.code,
+                program_metrics=parent.metrics,
+                previous_programs=[p.to_dict() for p in best_programs_only],
+                top_programs=[p.to_dict() for p in programs_for_prompt],
+                inspirations=[p.to_dict() for p in inspirations],
+                language=_worker_config.language,
+                evolution_round=iteration,
+                diff_based_evolution=_worker_config.diff_based_evolution,
+                program_artifacts=parent_artifacts,
+                feature_dimensions=db_snapshot.get("feature_dimensions", []),
             )
-        except Exception as e:
-            logger.error(f"LLM generation failed: {e}")
-            return SerializableResult(error=f"LLM generation failed: {str(e)}", iteration=iteration)
+            
+            # Append retry context to user prompt if retrying
+            if retry_context:
+                prompt["user"] = prompt["user"] + retry_context
 
-        # Check for None response
-        if llm_response is None:
-            return SerializableResult(error="LLM returned None response", iteration=iteration)
+            # Generate code modification (sync wrapper for async)
+            try:
+                llm_response = asyncio.run(
+                    _worker_llm_ensemble.generate_with_context(
+                        system_message=prompt["system"],
+                        messages=[{"role": "user", "content": prompt["user"]}],
+                    )
+                )
+            except Exception as e:
+                error_msg = f"LLM generation failed: {str(e)}"
+                logger.error(f"LLM generation failed (iteration {iteration}): {error_msg} (attempt {retry_count + 1}/{max_retries + 1})")
+                if retry_count < max_retries:
+                    last_error = error_msg
+                    retry_count += 1
+                    logger.warning(f"Retrying LLM generation (attempt {retry_count}/{max_retries + 1})...")
+                    continue
+                logger.error(f"LLM generation failed after {max_retries + 1} attempts (iteration {iteration})")
+                return SerializableResult(error=error_msg, iteration=iteration)
 
-        # Parse response based on evolution mode
-        if _worker_config.diff_based_evolution:
-            from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+            # Check for None response
+            if llm_response is None:
+                error_msg = "LLM returned None response"
+                if retry_count < max_retries:
+                    last_error = error_msg
+                    retry_count += 1
+                    logger.warning(f"LLM returned None (iteration {iteration}): {error_msg} (attempt {retry_count}/{max_retries + 1}, retrying...)")
+                    continue
+                logger.error(f"LLM returned None after {max_retries + 1} attempts (iteration {iteration})")
+                return SerializableResult(error=error_msg, iteration=iteration)
 
-            diff_blocks = extract_diffs(llm_response)
-            if not diff_blocks:
+            # Parse response based on evolution mode
+            child_code = None
+            changes_summary = None
+            parse_error = None
+            
+            if _worker_config.diff_based_evolution:
+                from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+
+                diff_blocks = extract_diffs(llm_response)
+                if not diff_blocks:
+                    parse_error = "No valid diffs found in response"
+                else:
+                    try:
+                        child_code = apply_diff(parent.code, llm_response)
+                        changes_summary = format_diff_summary(diff_blocks)
+                    except Exception as e:
+                        parse_error = f"Failed to apply diff: {str(e)}"
+            else:
+                from openevolve.utils.code_utils import parse_full_rewrite
+
+                new_code = parse_full_rewrite(llm_response, _worker_config.language)
+                if not new_code:
+                    parse_error = "No valid code found in response"
+                else:
+                    child_code = new_code
+                    changes_summary = "Full rewrite"
+            
+            # Handle parse errors
+            if parse_error:
+                if retry_count < max_retries:
+                    last_error = parse_error
+                    retry_count += 1
+                    logger.warning(f"Parse error (iteration {iteration}): {parse_error} (attempt {retry_count}/{max_retries + 1}, retrying...)")
+                    continue
+                logger.error(f"Parse error after {max_retries + 1} attempts (iteration {iteration}): {parse_error}")
+                return SerializableResult(error=parse_error, iteration=iteration)
+
+            # Check code length
+            if len(child_code) > _worker_config.max_code_length:
+                error_msg = f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
+                if retry_count < max_retries:
+                    failed_code = child_code
+                    last_error = error_msg
+                    failed_artifacts = {"error": error_msg, "error_type": "CodeLengthError"}
+                    retry_count += 1
+                    logger.warning(f"Code length error (iteration {iteration}): {error_msg} (attempt {retry_count}/{max_retries + 1}, retrying...)")
+                    continue
+                logger.error(f"Code length error after {max_retries + 1} attempts (iteration {iteration}): {error_msg}")
+                return SerializableResult(error=error_msg, iteration=iteration)
+
+            # Evaluate the child program
+            import uuid
+
+            child_id = str(uuid.uuid4())
+            child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
+
+            # Get artifacts
+            artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+
+            # Check if evaluation failed
+            # Note: Evaluator returns {"error": 0.0} on failure, so we check both:
+            # 1. Error metric exists and is non-zero (some evaluators use error > 0)
+            # 2. Artifacts contain error information (stderr, error, error_type, etc.)
+            has_error_metric = child_metrics.get("error") is not None and child_metrics.get("error") != 0.0
+            has_error_artifacts = artifacts and (
+                artifacts.get("stderr") or 
+                artifacts.get("error") or 
+                artifacts.get("error_type") or
+                artifacts.get("traceback")
+            )
+            # Also check if error metric is 0.0 but artifacts indicate error (evaluator returns error: 0.0 on failure)
+            has_error_metric_zero = child_metrics.get("error") == 0.0 and has_error_artifacts
+            has_timeout = child_metrics.get("timeout") is True
+            
+            # Don't retry on timeout (timeout is intentional)
+            if has_timeout:
+                # Treat timeout as success for retry purposes (don't retry)
+                has_error = False
+            else:
+                # Check if evaluation failed (either error metric or artifacts indicate failure)
+                has_error = has_error_metric or has_error_metric_zero or (has_error_artifacts and not has_timeout)
+            
+            if has_error:
+                # Extract error details from artifacts
+                error_type = artifacts.get("error_type", "ExecutionError") if artifacts else "ExecutionError"
+                error_msg = artifacts.get("stderr") or artifacts.get("error") or "Evaluation failed"
+                
+                if retry_count < max_retries:
+                    failed_code = child_code
+                    last_error = error_msg
+                    failed_artifacts = artifacts or {}
+                    failed_artifacts["error_type"] = error_type
+                    retry_count += 1
+                    logger.warning(
+                        f"Evaluation failed (iteration {iteration}): {error_type} - {error_msg[:200]} "
+                        f"(attempt {retry_count}/{max_retries + 1}, retrying with error context...)"
+                    )
+                    continue
+                # Max retries exceeded, return error
+                logger.error(
+                    f"Evaluation failed after {max_retries + 1} attempts (iteration {iteration}): "
+                    f"{error_type} - {error_msg[:500]}"
+                )
                 return SerializableResult(
-                    error=f"No valid diffs found in response", iteration=iteration
+                    error=f"Evaluation failed after {max_retries + 1} attempts: {error_msg[:500]}",
+                    iteration=iteration
                 )
 
-            child_code = apply_diff(parent.code, llm_response)
-            changes_summary = format_diff_summary(diff_blocks)
-        else:
-            from openevolve.utils.code_utils import parse_full_rewrite
+            # Success - create and return program
+            child_program = Program(
+                id=child_id,
+                code=child_code,
+                language=_worker_config.language,
+                parent_id=parent.id,
+                generation=parent.generation + 1,
+                metrics=child_metrics,
+                iteration_found=iteration,
+                metadata={
+                    "changes": changes_summary,
+                    "parent_metrics": parent.metrics,
+                    "island": parent_island,
+                    "retry_count": retry_count if retry_count > 0 else None,  # Track if retries were used
+                },
+            )
 
-            new_code = parse_full_rewrite(llm_response, _worker_config.language)
-            if not new_code:
-                return SerializableResult(
-                    error=f"No valid code found in response", iteration=iteration
+            iteration_time = time.time() - iteration_start
+            
+            # Log retry success if applicable
+            if retry_count > 0:
+                logger.info(
+                    f"Retry succeeded (iteration {iteration}): Program generated successfully after "
+                    f"{retry_count} failed attempt(s)"
                 )
 
-            child_code = new_code
-            changes_summary = "Full rewrite"
-
-        # Check code length
-        if len(child_code) > _worker_config.max_code_length:
             return SerializableResult(
-                error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})",
+                child_program_dict=child_program.to_dict(),
+                parent_id=parent.id,
+                iteration_time=iteration_time,
+                prompt=prompt,
+                llm_response=llm_response,
+                artifacts=artifacts,
                 iteration=iteration,
             )
-
-        # Evaluate the child program
-        import uuid
-
-        child_id = str(uuid.uuid4())
-        child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
-
-        # Get artifacts
-        artifacts = _worker_evaluator.get_pending_artifacts(child_id)
-
-        # Create child program
-        child_program = Program(
-            id=child_id,
-            code=child_code,
-            language=_worker_config.language,
-            parent_id=parent.id,
-            generation=parent.generation + 1,
-            metrics=child_metrics,
-            iteration_found=iteration,
-            metadata={
-                "changes": changes_summary,
-                "parent_metrics": parent.metrics,
-                "island": parent_island,
-            },
+        
+        # Should never reach here, but safety check
+        error_msg = last_error or f"Max retries ({max_retries}) exceeded"
+        logger.error(
+            f"Retry loop exited unexpectedly (iteration {iteration}): {error_msg}"
         )
-
-        iteration_time = time.time() - iteration_start
-
         return SerializableResult(
-            child_program_dict=child_program.to_dict(),
-            parent_id=parent.id,
-            iteration_time=iteration_time,
-            prompt=prompt,
-            llm_response=llm_response,
-            artifacts=artifacts,
-            iteration=iteration,
+            error=error_msg,
+            iteration=iteration
         )
 
     except Exception as e:
@@ -324,6 +465,7 @@ class ProcessParallelController:
             "max_code_length": config.max_code_length,
             "language": config.language,
             "file_suffix": self.file_suffix,
+            "retry_on_fail": config.retry_on_fail,
         }
 
     def start(self) -> None:
@@ -344,6 +486,13 @@ class ProcessParallelController:
         )
 
         logger.info(f"Started process pool with {self.num_workers} processes")
+        
+        # Log retry configuration if enabled (at controller level for visibility)
+        if self.config.retry_on_fail > 0:
+            logger.info(
+                f"Retry mechanism configured: will retry up to {self.config.retry_on_fail} times on failure "
+                f"(per worker iteration)"
+            )
 
     def stop(self) -> None:
         """Stop the process pool"""

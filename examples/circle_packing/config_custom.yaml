@@ -92,3 +92,6 @@ max_code_length: 100000
 early_stopping_patience: 30
 early_stopping_metric: "combined_score"
 convergence_threshold: 0.01
+
+# Retry on failure (new feature)
+retry_on_fail: 2

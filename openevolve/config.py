@@ -356,6 +356,7 @@ class Config:
     # Evolution settings
     diff_based_evolution: bool = True
     max_code_length: int = 10000
+    retry_on_fail: int = 0  # Number of retries on failure (0 = disabled, default)
 
     # Early stopping settings
     early_stopping_patience: Optional[int] = None
