@@ -808,11 +808,23 @@ def generate_hint_simple(
                     prompt_parts.append(f"  Iter {iter_num}: {hint_display}{not_helping_marker}")
             
             if failed_hint_iters:
-                prompt_parts.append(f"  ⚠️  {len(failed_hint_iters)} hint(s) clearly not helping (worse scores or correctness issues)")
-                prompt_parts.append("  → AVOID similar approaches - try a DIFFERENT optimization type:")
-                prompt_parts.append("     • If algorithms failed → try parameters/libraries/preprocessing")
-                prompt_parts.append("     • If complex implementations failed → try simpler, proven optimizations")
-                prompt_parts.append("     • If one category failed → explore other categories systematically")
+                # Collect exact failed hint texts
+                failed_hint_texts = []
+                for hint_info in recent_hints:
+                    if hint_info.get("iteration") in failed_hint_iters:
+                        hint_text = hint_info.get("hint", "")
+                        if hint_text:
+                            failed_hint_texts.append(hint_text)
+                
+                prompt_parts.append(f"  ⚠️  {len(failed_hint_iters)} hint(s) clearly not helping (worse scores or correctness issues):")
+                if failed_hint_texts:
+                    for hint_text in failed_hint_texts:
+                        prompt_parts.append(f"     - {hint_text[:120]}...")
+                prompt_parts.append("  → AVOID similar suggestions - prefer simpler optimizations:")
+                prompt_parts.append("     • Data type optimizations (lower precision types, memory-efficient types)")
+                prompt_parts.append("     • Basic library functions (standard library functions, not complex wrappers)")
+                prompt_parts.append("     • Simple parameters (configuration parameters, tuning parameters)")
+                prompt_parts.append("     • Avoid complex library integrations unless simpler options exhausted")
             prompt_parts.append("")
         
         # Analyze patterns in recent attempts to discover what's actually wrong
@@ -1145,6 +1157,8 @@ def generate_hint_simple(
             f"  2. What is the metric? (Review PRIMARY METRIC TO IMPROVE above - what needs to improve? Current value?)",
             f"  3. What is the best program doing? (Review BEST PROGRAM CODE above - what approach? What's missing?)",
             f"  4. What do current intents and hints show? (Review RECENT ATTEMPTS and RECENT HINTS above - what has been tried? What's missing?)",
+            f"  4a. If hints didn't help → prefer simpler optimizations: data type changes, basic library functions, simple parameter tuning",
+            f"  4b. Avoid complex library integrations or multi-step implementations unless simpler options exhausted",
         ])
         
         # Different reasoning step 5 for breakthrough mode vs normal
@@ -1207,7 +1221,7 @@ def generate_hint_simple(
             f"STEP 3: GENERATE ACTIONABLE HINT",
             f"⚠️  CRITICAL REQUIREMENTS - Your hint must be SPECIFIC (NOT vague):",
             f"1. Start with 'Consider exploring' or 'You might try' or 'Could benefit from'",
-            f"2. Mention EXACT library/function/technique (e.g., 'scipy.optimize.minimize', 'float32', 'numpy vectorized')",
+            f"2. Mention EXACT library/function/technique (e.g., 'lower precision data types', 'basic library functions', 'numpy vectorized operations')",
             f"   - NOT vague like 'parameter tuning' or 'optimization' - be SPECIFIC",
             f"   - Agent must know EXACTLY what to try",
             f"3. Connect to metric: 'to potentially improve {primary_metric_to_use}'",

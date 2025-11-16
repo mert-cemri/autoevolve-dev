@@ -251,6 +251,7 @@ def _run_iteration_worker(
 5. TRY IT: Implement the hint's SPECIFIC fundamental change
    → Use the EXACT library/function/technique mentioned
    → This is breakthrough mode - TRY the fundamental change suggested
+   → CRITICAL: Think through your implementation carefully - ensure correctness is preserved and improvements are achieved
 
 ⚠️  AVOID:
 - Being too conservative (incremental tweaks won't work here)
@@ -286,15 +287,19 @@ Context:
    → Identify what SPECIFIC thing the hint suggests (e.g., if hint says "float32", it means use float32 dtype)
    → The hint is SPECIFIC for a reason - use the EXACT thing mentioned
 3. DECIDE STRATEGY based on ACTUAL CODE: 
+   → CRITICAL: PRESERVE existing optimizations - don't replace working code
    → Analyze what exists NOW (code may have changed due to parallel execution)
-   → If hint direction complements existing approach → ADD/ENHANCE it with the SPECIFIC thing mentioned
-   → If hint direction conflicts with existing approach → Consider REPLACING if it achieves breakthrough with the SPECIFIC thing mentioned
+   → Think carefully: Will applying this hint preserve existing improvements? Will it improve the primary metric?
+   → If hint direction complements existing approach → ADD/ENHANCE it with the SPECIFIC thing mentioned (preserve existing code)
+   → If hint direction conflicts with existing approach → Only consider REPLACING if it achieves breakthrough AND preserves correctness
    → If hint direction is new → ADD it as a new optimization path using the SPECIFIC thing mentioned
    → Base decision on what ACTUALLY exists in code, not assumptions
+   → Consider carefully: Ensure your implementation preserves existing optimizations and improves the primary metric
 4. PRESERVE CORRECTNESS: Keep parts that ensure correctness - broken code scores 0
 5. EXPLORE: Apply the hint's SPECIFIC optimization direction to the current codebase appropriately
    → Use the EXACT library/function/technique mentioned in the hint (e.g., if hint says "float32", use float32; if hint says "scipy.optimize", use scipy.optimize)
    → The hint is SPECIFIC - implement the SPECIFIC thing it suggests
+   → CRITICAL: Think through your implementation - ensure it preserves existing optimizations and improves the primary metric
 
 ⚠️  AVOID:
 - Following hint blindly without analyzing current code
