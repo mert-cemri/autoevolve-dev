@@ -16,6 +16,7 @@ from openevolve.database import Program, ProgramDatabase
 from openevolve.evaluator import Evaluator
 from openevolve.evolution_trace import EvolutionTracer
 from openevolve.llm.ensemble import LLMEnsemble
+from openevolve.lr_scheduler import LearningRateScheduler
 from openevolve.prompt.sampler import PromptSampler
 from openevolve.process_parallel import ProcessParallelController
 from openevolve.utils.code_utils import (
@@ -192,6 +193,13 @@ class OpenEvolve:
         else:
             self.evolution_tracer = None
 
+        # Initialize learning rate scheduler
+        self.lr_scheduler = LearningRateScheduler(
+            self.config.lr_scheduler,
+            total_iterations=self.config.max_iterations
+        )
+        logger.info(f"LR scheduler initialized: {self.config.lr_scheduler.scheduler_type}")
+
         # Initialize improved parallel processing components
         self.parallel_controller = None
 
@@ -345,7 +353,8 @@ class OpenEvolve:
         try:
             self.parallel_controller = ProcessParallelController(
                 self.config, self.evaluation_file, self.database, self.evolution_tracer,
-                file_suffix=self.config.file_suffix
+                file_suffix=self.config.file_suffix,
+                lr_scheduler=self.lr_scheduler
             )
 
             # Set up signal handlers for graceful shutdown

@@ -11,6 +11,7 @@ from openevolve.utils.async_utils import (
 from openevolve.utils.code_utils import (
     apply_diff,
     calculate_edit_distance,
+    count_line_changes,
     extract_code_language,
     extract_diffs,
     format_diff_summary,
@@ -33,6 +34,7 @@ __all__ = [
     "run_in_executor",
     "apply_diff",
     "calculate_edit_distance",
+    "count_line_changes",
     "extract_code_language",
     "extract_diffs",
     "format_diff_summary",

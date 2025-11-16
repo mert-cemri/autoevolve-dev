@@ -231,3 +231,16 @@ evaluator:
 diff_based_evolution: true
 allow_full_rewrites: false
 max_code_length: 60000
+
+# Learning Rate Scheduler
+# Conservative approach for Metal kernels (fragile code)
+# Warmup: Very small changes (2 lines) to avoid breaking compilation
+# Peak: Moderate changes (15 lines) to explore optimization techniques
+# Decay: Fine-tune with small changes (2-3 lines)
+lr_scheduler:
+  scheduler_type: "warmup_cosine"
+  initial_lr: 3
+  min_lr: 2
+  max_lr: 15
+  warmup_iterations: 8
+  cosine_cycles: 1.0

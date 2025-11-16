@@ -55,13 +55,14 @@ class PromptSampler:
         program_metrics: Dict[str, float] = {},
         previous_programs: List[Dict[str, Any]] = [],
         top_programs: List[Dict[str, Any]] = [],
-        inspirations: List[Dict[str, Any]] = [],  # Add inspirations parameter
+        inspirations: List[Dict[str, Any]] = [],
         language: str = "python",
         evolution_round: int = 0,
         diff_based_evolution: bool = True,
         template_key: Optional[str] = None,
         program_artifacts: Optional[Dict[str, Union[str, bytes]]] = None,
         feature_dimensions: Optional[List[str]] = None,
+        max_line_changes: Optional[int] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -125,6 +126,11 @@ class PromptSampler:
         if self.config.include_artifacts and program_artifacts:
             artifacts_section = self._render_artifacts(program_artifacts)
 
+        # Format mutation budget if specified
+        mutation_budget = ""
+        if max_line_changes is not None and diff_based_evolution:
+            mutation_budget = f"## Mutation Budget\nYou have a budget of **{max_line_changes} line changes** for this iteration. Keep your changes focused and within this budget."
+
         # Apply stochastic template variations if enabled
         if self.config.use_template_stochasticity:
             user_template = self._apply_template_variations(user_template)
@@ -145,6 +151,7 @@ class PromptSampler:
             current_program=current_program,
             language=language,
             artifacts=artifacts_section,
+            mutation_budget=mutation_budget,
             **kwargs,
         )
 

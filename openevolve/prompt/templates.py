@@ -34,6 +34,8 @@ DIFF_USER_TEMPLATE = """# Current Program Information
 # Task
 Suggest improvements to the program that will lead to better performance on the specified metrics.
 
+{mutation_budget}
+
 You MUST use the exact SEARCH/REPLACE diff format shown below to indicate changes:
 
 <<<<<<< SEARCH

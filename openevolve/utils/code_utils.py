@@ -205,3 +205,21 @@ def extract_code_language(code: str) -> str:
         return "sql"
 
     return "unknown"
+
+
+def count_line_changes(diff_blocks: List[Tuple[str, str]]) -> int:
+    """
+    Count total line changes across all diff blocks
+
+    Args:
+        diff_blocks: List of (search_text, replace_text) tuples
+
+    Returns:
+        Total number of line changes
+    """
+    total = 0
+    for search, replace in diff_blocks:
+        search_lines = len(search.split("\n"))
+        replace_lines = len(replace.split("\n"))
+        total += max(search_lines, replace_lines)
+    return total

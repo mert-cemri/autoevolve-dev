@@ -40,3 +40,17 @@ evaluator:
 # Evolution settings
 diff_based_evolution: true
 max_code_length: 60000
+
+# Learning Rate Scheduler
+# CONSERVATIVE schedule based on analysis:
+# - Previous max_lr=25 (28% of 89-line code) was too aggressive, causing score collapse
+# - New max_lr=10 (11% of code) for safer exploration
+# - Faster warmup (15 iter) to avoid prolonged vulnerability
+# - Lower min_lr=2 for finer tuning at end
+lr_scheduler:
+  scheduler_type: "warmup_cosine"
+  initial_lr: 3
+  min_lr: 2
+  max_lr: 10
+  warmup_iterations: 15
+  cosine_cycles: 1.0

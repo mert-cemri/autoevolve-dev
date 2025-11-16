@@ -179,6 +179,7 @@ def _run_iteration_worker(
             diff_based_evolution=_worker_config.diff_based_evolution,
             program_artifacts=parent_artifacts,
             feature_dimensions=db_snapshot.get("feature_dimensions", []),
+            max_line_changes=db_snapshot.get("max_line_changes"),
         )
 
         iteration_start = time.time()
@@ -275,12 +276,13 @@ def _run_iteration_worker(
 class ProcessParallelController:
     """Controller for process-based parallel evolution"""
 
-    def __init__(self, config: Config, evaluation_file: str, database: ProgramDatabase, evolution_tracer=None, file_suffix: str = ".py"):
+    def __init__(self, config: Config, evaluation_file: str, database: ProgramDatabase, evolution_tracer=None, file_suffix: str = ".py", lr_scheduler=None):
         self.config = config
         self.evaluation_file = evaluation_file
         self.database = database
         self.evolution_tracer = evolution_tracer
         self.file_suffix = file_suffix
+        self.lr_scheduler = lr_scheduler
 
         self.executor: Optional[ProcessPoolExecutor] = None
         self.shutdown_event = mp.Event()
@@ -360,14 +362,20 @@ class ProcessParallelController:
         logger.info("Graceful shutdown requested...")
         self.shutdown_event.set()
 
-    def _create_database_snapshot(self) -> Dict[str, Any]:
+    def _create_database_snapshot(self, iteration: int = 0) -> Dict[str, Any]:
         """Create a serializable snapshot of the database state"""
+        # Get current learning rate (max line changes)
+        max_line_changes = None
+        if self.lr_scheduler is not None:
+            max_line_changes = self.lr_scheduler.get_lr(iteration)
+
         # Only include necessary data for workers
         snapshot = {
             "programs": {pid: prog.to_dict() for pid, prog in self.database.programs.items()},
             "islands": [list(island) for island in self.database.islands],
             "current_island": self.database.current_island,
             "feature_dimensions": self.database.config.feature_dimensions,
+            "max_line_changes": max_line_changes,
             "artifacts": {},  # Will be populated selectively
         }
 
@@ -705,9 +713,13 @@ class ProcessParallelController:
                 num_inspirations=self.config.prompt.num_top_programs
             )
 
-            # Create database snapshot
-            db_snapshot = self._create_database_snapshot()
+            # Create database snapshot with current iteration for LR scheduling
+            db_snapshot = self._create_database_snapshot(iteration)
             db_snapshot["sampling_island"] = target_island  # Mark which island this is for
+
+            # Log LR if scheduler is active
+            if db_snapshot.get("max_line_changes") is not None:
+                logger.debug(f"Iteration {iteration}: max_line_changes={db_snapshot['max_line_changes']}")
 
             # Submit to process pool
             future = self.executor.submit(

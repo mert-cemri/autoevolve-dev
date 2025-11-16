@@ -323,7 +323,7 @@ class EvaluatorConfig:
 @dataclass
 class EvolutionTraceConfig:
     """Configuration for evolution trace logging"""
-    
+
     enabled: bool = False
     format: str = "jsonl"  # Options: "jsonl", "json", "hdf5"
     include_code: bool = False
@@ -331,6 +331,21 @@ class EvolutionTraceConfig:
     output_path: Optional[str] = None
     buffer_size: int = 10
     compress: bool = False
+
+
+@dataclass
+class LRSchedulerConfig:
+    """Configuration for learning rate (max line changes) scheduling"""
+
+    scheduler_type: str = "constant"
+    initial_lr: int = 10
+    min_lr: int = 1
+    max_lr: int = 50
+    warmup_iterations: int = 50
+    cosine_cycles: float = 1.0
+    step_size: int = 100
+    gamma: float = 0.5
+    final_lr: int = 3
 
 
 @dataclass
@@ -352,6 +367,7 @@ class Config:
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
     evaluator: EvaluatorConfig = field(default_factory=EvaluatorConfig)
     evolution_trace: EvolutionTraceConfig = field(default_factory=EvolutionTraceConfig)
+    lr_scheduler: LRSchedulerConfig = field(default_factory=LRSchedulerConfig)
 
     # Evolution settings
     diff_based_evolution: bool = True
@@ -377,7 +393,7 @@ class Config:
 
         # Update top-level fields
         for key, value in config_dict.items():
-            if key not in ["llm", "prompt", "database", "evaluator", "evolution_trace"] and hasattr(config, key):
+            if key not in ["llm", "prompt", "database", "evaluator", "evolution_trace", "lr_scheduler"] and hasattr(config, key):
                 setattr(config, key, value)
 
         # Update nested configs
@@ -402,6 +418,8 @@ class Config:
             config.evaluator = EvaluatorConfig(**config_dict["evaluator"])
         if "evolution_trace" in config_dict:
             config.evolution_trace = EvolutionTraceConfig(**config_dict["evolution_trace"])
+        if "lr_scheduler" in config_dict:
+            config.lr_scheduler = LRSchedulerConfig(**config_dict["lr_scheduler"])
 
         return config
 
@@ -478,6 +496,17 @@ class Config:
                 "output_path": self.evolution_trace.output_path,
                 "buffer_size": self.evolution_trace.buffer_size,
                 "compress": self.evolution_trace.compress,
+            },
+            "lr_scheduler": {
+                "scheduler_type": self.lr_scheduler.scheduler_type,
+                "initial_lr": self.lr_scheduler.initial_lr,
+                "min_lr": self.lr_scheduler.min_lr,
+                "max_lr": self.lr_scheduler.max_lr,
+                "warmup_iterations": self.lr_scheduler.warmup_iterations,
+                "cosine_cycles": self.lr_scheduler.cosine_cycles,
+                "step_size": self.lr_scheduler.step_size,
+                "gamma": self.lr_scheduler.gamma,
+                "final_lr": self.lr_scheduler.final_lr,
             },
             # Evolution settings
             "diff_based_evolution": self.diff_based_evolution,

@@ -88,6 +88,16 @@ diff_based_evolution: false
 allow_full_rewrites: true
 max_code_length: 100000
 
+# Learning Rate Scheduler (inactive when diff_based_evolution=false)
+# Uncomment to use with diff-based evolution
+lr_scheduler:
+  scheduler_type: "warmup_cosine"
+  initial_lr: 10
+  min_lr: 2
+  max_lr: 40
+  warmup_iterations: 20
+  cosine_cycles: 1.0
+
 # Early stopping
 early_stopping_patience: 30
 early_stopping_metric: "combined_score"

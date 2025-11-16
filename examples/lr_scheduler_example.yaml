@@ -1,0 +1,64 @@
+# Example configuration demonstrating learning rate scheduling for code evolution
+
+max_iterations: 1000
+checkpoint_interval: 50
+log_level: "INFO"
+
+# LLM configuration
+llm:
+  primary_model: "gpt-4"
+  primary_model_weight: 1.0
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 8192
+  timeout: 300
+
+# Learning Rate Scheduler Configuration
+# Controls the maximum number of line changes allowed per iteration
+lr_scheduler:
+  # Schedule type: constant, linear, cosine, warmup_cosine, step
+  scheduler_type: "warmup_cosine"
+
+  # Learning rate bounds
+  initial_lr: 5       # Starting max line changes (for constant/linear/step)
+  min_lr: 1           # Minimum max line changes (floor)
+  max_lr: 30          # Maximum max line changes (warmup target)
+
+  # Warmup settings (for warmup_cosine)
+  warmup_iterations: 100   # Gradual increase from min_lr to max_lr
+
+  # Cosine decay settings
+  cosine_cycles: 1.0       # Number of cosine cycles (1.0 = single decay)
+
+  # Step decay settings (for step scheduler)
+  step_size: 200          # Iterations per decay step
+  gamma: 0.5              # Decay multiplier
+
+  # Linear decay settings (for linear scheduler)
+  final_lr: 3             # Final learning rate
+
+# Database configuration
+database:
+  population_size: 100
+  archive_size: 20
+  num_islands: 4
+  elite_selection_ratio: 0.1
+  exploration_ratio: 0.2
+  exploitation_ratio: 0.7
+  feature_dimensions: ["complexity", "diversity"]
+  feature_bins: 10
+
+# Evaluator configuration
+evaluator:
+  timeout: 300
+  cascade_evaluation: true
+  cascade_thresholds: [0.5, 0.75]
+  parallel_evaluations: 4
+
+# Evolution settings
+diff_based_evolution: true
+max_code_length: 50000
+
+# Early stopping
+early_stopping_patience: 100
+convergence_threshold: 0.001
