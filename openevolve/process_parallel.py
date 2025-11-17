@@ -37,6 +37,9 @@ class SerializableResult:
     iteration: int = 0
     error: Optional[str] = None
     llm_plan: Optional[Dict[str, Any]] = None
+    error_status: Optional[str] = None  # "errored", "error_fixed", or None
+    retry_count: int = 0  # Number of retry attempts made
+    original_error_message: Optional[str] = None  # Original error before retry
 
 
 def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = None) -> None:
@@ -394,9 +397,330 @@ Context:
 
         child_id = str(uuid.uuid4())
         child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
+        
+        # Ensure child_metrics is not None
+        if child_metrics is None:
+            child_metrics = {}
 
         # Get artifacts
         artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+
+        # Helper function to detect errors generically (not hardcoded)
+        def _has_error(metrics: Optional[Dict[str, Any]], artifacts: Optional[Dict[str, Any]]) -> Tuple[bool, str]:
+            """Detect if there's an error - returns (has_error, error_message)"""
+            # Handle None inputs
+            if metrics is None:
+                metrics = {}
+            if artifacts is None:
+                artifacts = {}
+            
+            # Check for explicit error indicators in metrics
+            # Note: evaluator returns {"error": 0.0} on failure, so we check if key exists
+            if "error" in metrics:
+                error_val = metrics.get("error")
+                # Error key exists - check if it indicates an error (0.0 means error, truthy also means error)
+                if error_val == 0.0 or (error_val and str(error_val) != "0.0"):
+                    error_msg = str(error_val) if error_val != 0.0 else "Error occurred (error=0.0)"
+                    # Enhance with stderr if available
+                    if artifacts.get("stderr"):
+                        stderr_str = str(artifacts.get("stderr"))
+                        if stderr_str and stderr_str not in error_msg:
+                            error_msg += f"\nSTDERR: {stderr_str[:500]}"
+                    return True, error_msg
+            
+            # Check for success=False (some evaluators use this pattern)
+            if "success" in metrics:
+                success_val = metrics.get("success")
+                if success_val is False or (isinstance(success_val, (int, float)) and success_val == 0.0):
+                    error_msg = metrics.get("error") or metrics.get("error_message") or "Success is False"
+                    # Enhance with stderr if available
+                    if artifacts.get("stderr"):
+                        stderr_str = str(artifacts.get("stderr"))
+                        if stderr_str and stderr_str not in error_msg:
+                            error_msg += f"\nSTDERR: {stderr_str[:500]}"
+                    return True, error_msg
+            
+            # Check for error_type in metrics or artifacts
+            error_type = metrics.get("error_type") or artifacts.get("error_type")
+            if error_type:
+                error_msg = metrics.get("error_message") or artifacts.get("error") or artifacts.get("stderr") or str(error_type)
+                # Enhance with stderr if available
+                if artifacts.get("stderr"):
+                    stderr_str = str(artifacts.get("stderr"))
+                    if stderr_str and stderr_str not in error_msg:
+                        error_msg += f"\nSTDERR: {stderr_str[:500]}"
+                return True, error_msg
+            
+            # Check for error_message in metrics or artifacts
+            error_message = metrics.get("error_message") or artifacts.get("stderr")
+            if error_message:
+                error_msg = str(error_message)
+                # Enhance with stderr if available
+                if artifacts.get("stderr"):
+                    stderr_str = str(artifacts.get("stderr"))
+                    if stderr_str and stderr_str != error_msg:
+                        error_msg += f"\nSTDERR: {stderr_str[:500]}"
+                return True, error_msg
+            
+            # Check for correctness failures (generic - not hardcoded)
+            correctness_keys = ["correctness_score", "correctness", "is_valid", "validity", "valid"]
+            is_correctness_error = False
+            correctness_key = None
+            correctness_val = None
+            for key in correctness_keys:
+                val = metrics.get(key)
+                if val is not None:
+                    if isinstance(val, bool) and not val:
+                        is_correctness_error = True
+                        correctness_key = key
+                        correctness_val = val
+                        break
+                    if isinstance(val, (int, float)) and val < 0.9:
+                        is_correctness_error = True
+                        correctness_key = key
+                        correctness_val = val
+                        break
+            
+            if is_correctness_error:
+                # Build enhanced error message for correctness errors
+                error_msg = f"{correctness_key} is {correctness_val}"
+                if isinstance(correctness_val, (int, float)) and correctness_val < 0.9:
+                    error_msg += f" (< 0.9 threshold)"
+                
+                # Include all metrics for correctness errors (very helpful for debugging)
+                relevant_metrics = {k: v for k, v in metrics.items() if k not in ["error", "error_type", "error_message"]}
+                if relevant_metrics:
+                    metrics_str = ", ".join([f"{k}={v:.4f}" if isinstance(v, (int, float)) else f"{k}={v}" 
+                                            for k, v in list(relevant_metrics.items())[:10]])  # Limit to first 10
+                    error_msg += f"\nALL METRICS: {metrics_str}"
+                
+                # Include stderr if available (often has validation details)
+                if artifacts.get("stderr"):
+                    stderr_str = str(artifacts.get("stderr"))
+                    if stderr_str:
+                        error_msg += f"\nSTDERR: {stderr_str[:500]}"
+                
+                return True, error_msg
+            
+            # Check for timeout
+            if metrics.get("timeout") or artifacts.get("timeout"):
+                return True, "Timeout occurred"
+            
+            return False, ""
+
+        # Check for errors and retry if enabled
+        has_err, error_msg = _has_error(child_metrics, artifacts)
+        # Ensure error_msg is a string
+        if error_msg is None:
+            error_msg = "Unknown error"
+        retry_count = 0
+        max_retries = getattr(_worker_config.prompt, "max_error_retries", 1)
+        enable_retry = getattr(_worker_config.prompt, "enable_error_retry", False)
+        original_error_message = error_msg if has_err else None
+        error_status = None  # Will be set to "errored" or "error_fixed"
+        
+        while has_err and enable_retry and retry_count < max_retries:
+            retry_count += 1
+            error_msg_safe = str(error_msg)[:100] if error_msg else "Unknown error"
+            worker_logger.warning(
+                f"⚠️  ERROR DETECTED at iteration {iteration}, attempt {retry_count}/{max_retries}: {error_msg_safe}"
+            )
+            worker_logger.info(f"🔄 RETRYING with error context...")
+            
+            # Detect if this is a correctness error (for better prompt guidance)
+            is_correctness_error = False
+            correctness_keys = ["correctness_score", "correctness", "is_valid", "validity", "valid"]
+            for key in correctness_keys:
+                val = child_metrics.get(key) if child_metrics else None
+                if val is not None:
+                    if isinstance(val, bool) and not val:
+                        is_correctness_error = True
+                        break
+                    if isinstance(val, (int, float)) and val < 0.9:
+                        is_correctness_error = True
+                        break
+            
+            # Build fix prompt with error context - include ALL information from evaluator
+            error_context = f"""
+═══════════════════════════════════════════════════════════════════════════════
+🚨 ERROR DETECTED - FIX REQUIRED
+═══════════════════════════════════════════════════════════════════════════════
+
+The previous code attempt failed with an error. Please fix the code to resolve this error.
+
+ERROR DETAILS:
+{error_msg}
+
+"""
+            
+            # Add ALL metrics (complete context from evaluator)
+            if child_metrics:
+                metrics_lines = []
+                for k, v in child_metrics.items():
+                    if isinstance(v, (int, float)):
+                        metrics_lines.append(f"  {k}: {v:.6f}")
+                    else:
+                        metrics_lines.append(f"  {k}: {v}")
+                if metrics_lines:
+                    error_context += f"ALL METRICS FROM EVALUATOR:\n" + "\n".join(metrics_lines) + "\n\n"
+            
+            # Add ALL artifacts (complete context from evaluator - includes stderr, stdout, traceback, validation details, etc.)
+            if artifacts:
+                artifact_lines = []
+                total_artifact_size = 0
+                max_total_size = 3000  # Limit total artifacts to avoid token limits
+                
+                for key, value in artifacts.items():
+                    if value is None:
+                        continue
+                    
+                    value_str = str(value)
+                    # Limit individual artifact size
+                    if len(value_str) > 1000:
+                        value_str = value_str[:1000] + "... (truncated)"
+                    
+                    # Check if adding this would exceed total limit
+                    if total_artifact_size + len(value_str) > max_total_size:
+                        artifact_lines.append(f"  ... (additional artifacts truncated due to size limit)")
+                        break
+                    
+                    artifact_lines.append(f"  {key}:")
+                    # Format multi-line artifacts nicely
+                    if "\n" in value_str:
+                        artifact_lines.append(f"    ```\n{value_str}\n    ```")
+                    else:
+                        artifact_lines.append(f"    {value_str}")
+                    artifact_lines.append("")  # Empty line between artifacts
+                    
+                    total_artifact_size += len(value_str)
+                
+                if artifact_lines:
+                    error_context += f"ALL ARTIFACTS FROM EVALUATOR (stderr, stdout, traceback, validation details, etc.):\n" + "\n".join(artifact_lines) + "\n"
+            
+            # Ensure child_code is safe to use
+            child_code_safe = str(child_code) if child_code else "# No code available"
+            
+            # Build task instructions based on error type
+            if is_correctness_error:
+                task_instructions = """YOUR TASK (CORRECTNESS ERROR):
+- Fix the correctness issue in the code below
+- The code runs but produces incorrect output
+- Check the artifacts section above (stderr, stdout) for validation details and error messages
+- Review the logic, algorithm, or calculations carefully
+- Ensure the output matches expected results
+- Keep the intended improvements from the original attempt
+- CRITICAL: Focus on fixing the logic/algorithm, not just syntax"""
+            else:
+                task_instructions = """YOUR TASK:
+- Fix the error in the code below
+- Ensure correctness is preserved
+- Keep the intended improvements from the original attempt"""
+            
+            error_context += f"""
+{task_instructions}
+
+CURRENT CODE (WITH ERROR):
+```python
+{child_code_safe}
+```
+
+Please provide the FIXED code that resolves the error above.
+═══════════════════════════════════════════════════════════════════════════════
+"""
+            
+            # Retry LLM generation with error context
+            # IMPORTANT: Preserve original prompt["user"] (contains hint if available) and prepend error context
+            try:
+                # Preserve original user prompt (contains hint context if hint was used)
+                original_user_prompt = prompt.get("user", "")
+                # Prepend error context to original prompt (hint context preserved)
+                combined_user_prompt = error_context + "\n\n" + original_user_prompt
+                
+                fix_prompt = {
+                    "system": prompt["system"],
+                    "user": combined_user_prompt
+                }
+                
+                worker_logger.info(f"📝 Calling LLM for error fix (attempt {retry_count})...")
+                fixed_llm_response = asyncio.run(
+                    _worker_llm_ensemble.generate_with_context(
+                        system_message=fix_prompt["system"],
+                        messages=[{"role": "user", "content": fix_prompt["user"]}],
+                    )
+                )
+                
+                if fixed_llm_response is None:
+                    worker_logger.error(f"❌ LLM returned None on retry {retry_count}")
+                    break
+                
+                # Parse fixed code using EXACTLY the same logic as normal evolution (non-brittle)
+                try:
+                    if _worker_config.diff_based_evolution:
+                        from openevolve.utils.code_utils import extract_diffs, apply_diff
+                        diff_blocks = extract_diffs(fixed_llm_response)
+                        if diff_blocks:
+                            child_code = apply_diff(child_code, fixed_llm_response)
+                            worker_logger.info(f"✅ Parsed fixed code using diff parsing")
+                        else:
+                            worker_logger.warning(f"⚠️  No valid diffs in retry response")
+                            break
+                    else:
+                        from openevolve.utils.code_utils import parse_full_rewrite
+                        fixed_code = parse_full_rewrite(fixed_llm_response, _worker_config.language)
+                        if fixed_code and fixed_code.strip():
+                            child_code = fixed_code
+                            worker_logger.info(f"✅ Parsed fixed code using full rewrite parsing")
+                        else:
+                            worker_logger.warning(f"⚠️  No valid code in retry response")
+                            break
+                except Exception as e:
+                    worker_logger.error(f"❌ Error parsing retry response: {e}")
+                    break
+                
+                # Check code length
+                if len(child_code) > _worker_config.max_code_length:
+                    worker_logger.warning(f"⚠️  Fixed code exceeds max length")
+                    break
+                
+                # Re-evaluate fixed code
+                worker_logger.info(f"🔍 Re-evaluating fixed code...")
+                fixed_child_id = str(uuid.uuid4())
+                child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, fixed_child_id))
+                artifacts = _worker_evaluator.get_pending_artifacts(fixed_child_id)
+                
+                # Ensure child_metrics is not None
+                if child_metrics is None:
+                    child_metrics = {}
+                
+                # Check if error is fixed
+                has_err, error_msg = _has_error(child_metrics, artifacts)
+                if error_msg is None:
+                    error_msg = "Unknown error"
+                if not has_err:
+                    worker_logger.info(f"✅ ERROR FIXED on retry {retry_count}! Using fixed code.")
+                    child_id = fixed_child_id
+                    llm_response = fixed_llm_response  # Update to show fixed response
+                    changes_summary = f"{changes_summary} (fixed on retry {retry_count})"
+                    error_status = "error_fixed"
+                    break
+                else:
+                    error_msg_safe = str(error_msg)[:100] if error_msg else "Unknown error"
+                    worker_logger.warning(f"⚠️  Error still present after retry {retry_count}: {error_msg_safe}")
+                    
+            except Exception as e:
+                worker_logger.error(f"❌ Retry {retry_count} failed with exception: {e}")
+                break
+        
+        # Set error status
+        if has_err:
+            error_msg_safe = str(error_msg)[:100] if error_msg else "Unknown error"
+            if retry_count > 0:
+                error_status = "errored"  # Had retries but still errored
+                worker_logger.warning(f"❌ All {retry_count} retry attempts failed. Proceeding with original error.")
+            else:
+                error_status = "errored"  # Error detected but no retries attempted (disabled or not enabled)
+                if not enable_retry:
+                    worker_logger.debug(f"⚠️  Error detected but retry disabled: {error_msg_safe}")
 
         # Create child program
         child_program = Program(
@@ -411,6 +735,7 @@ Context:
                 "changes": changes_summary,
                 "parent_metrics": parent.metrics,
                 "island": parent_island,
+                "retry_count": retry_count if retry_count > 0 else None,
             },
         )
 
@@ -425,6 +750,9 @@ Context:
             artifacts=artifacts,
             iteration=iteration,
             llm_plan=llm_plan,
+            error_status=error_status,
+            retry_count=retry_count,
+            original_error_message=original_error_message,
         )
 
     except Exception as e:
@@ -726,6 +1054,15 @@ class ProcessParallelController:
                                 "primary_metric_delta": 0.0,
                                 "timestamp": time.time(),
                             }
+                            
+                            # Add error retry status if available (always include if attribute exists, even if None/0)
+                            if hasattr(result, "error_status"):
+                                entry["error_status"] = result.error_status
+                            if hasattr(result, "retry_count"):
+                                entry["retry_count"] = result.retry_count
+                            if hasattr(result, "original_error_message"):
+                                entry["original_error_message"] = result.original_error_message
+                            
                             with open(intent_log_path, "a", encoding="utf-8") as f:
                                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
                     except Exception as e:
@@ -841,6 +1178,14 @@ class ProcessParallelController:
                                 "primary_metric_delta": primary_metric_delta,
                                 "timestamp": time.time(),
                             }
+                            
+                            # Add error retry status if available (always include if attribute exists, even if None/0)
+                            if hasattr(result, "error_status"):
+                                entry["error_status"] = result.error_status
+                            if hasattr(result, "retry_count"):
+                                entry["retry_count"] = result.retry_count
+                            if hasattr(result, "original_error_message"):
+                                entry["original_error_message"] = result.original_error_message
                             with open(intent_log_path, "a", encoding="utf-8") as f:
                                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
                     except Exception as e:

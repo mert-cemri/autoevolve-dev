@@ -232,6 +232,10 @@ class PromptConfig:
         None  # Deprecated: use suggest_simplification_after_chars
     )
 
+    # Error retry mechanism
+    enable_error_retry: bool = False  # Enable automatic retry on errors
+    max_error_retries: int = 1  # Maximum number of retry attempts per iteration
+
 
 @dataclass
 class DatabaseConfig:

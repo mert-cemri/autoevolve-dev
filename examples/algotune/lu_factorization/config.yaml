@@ -11,11 +11,11 @@ max_code_length: 20000  # Increased from 10000 for deeper exploration
 
 # LLM Configuration
 llm:
-  api_base: "https://openrouter.ai/api/v1"
+  # api_base: "https://openrouter.ai/api/v1"
   models:
-    - name: "google/gemini-2.5-flash"
+    - name: "gpt-5"
       weight: 0.8
-    - name: "google/gemini-2.5-pro"
+    - name: "gpt-5-mini"
       weight: 0.2
   
   temperature: 0.4  # Optimal (better than 0.2, 0.6, 0.8)
@@ -96,6 +96,10 @@ prompt:
   num_top_programs: 5     # Increased from 3-5 for richer learning context
   num_diverse_programs: 5  # Increased from 2 for more diverse exploration
   include_artifacts: true  # +20.7% improvement
+  
+  # Error retry mechanism
+  enable_error_retry: true  # Enable automatic retry on errors
+  max_error_retries: 2  # Maximum number of retry attempts per iteration
 
 # Database Configuration
 database:
@@ -134,3 +138,9 @@ algotune:
   timeout: 300
   num_runs: 3
   warmup_runs: 1
+
+# Coach configuration (stagnancy detection and hint generation)
+coach:
+  window: 10  # Wait 10 iterations before detecting stagnation
+  hint_iters: 3  # Use hint for 3 iterations after generation
+  model: "gpt-5"  # Model for coach hint generation

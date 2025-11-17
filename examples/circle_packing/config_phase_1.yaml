@@ -30,6 +30,10 @@ prompt:
     Focus on designing an explicit constructor that places each circle in a specific position, rather than an iterative search algorithm.
   num_top_programs: 3
   use_template_stochasticity: true
+  
+  # Error retry mechanism
+  enable_error_retry: true  # Enable automatic retry on errors
+  max_error_retries: 2  # Maximum number of retry attempts per iteration
 
 # Database configuration
 database:

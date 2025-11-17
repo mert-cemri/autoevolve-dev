@@ -88,6 +88,10 @@ prompt:
   num_top_programs: 5     # Increased from 3-5 for richer learning context
   num_diverse_programs: 5  # Increased from 2 for more diverse exploration
   include_artifacts: true  # +20.7% improvement
+  
+  # Error retry mechanism
+  enable_error_retry: true  # Enable automatic retry on errors
+  max_error_retries: 2  # Maximum number of retry attempts per iteration
 
 # Database Configuration
 database:
