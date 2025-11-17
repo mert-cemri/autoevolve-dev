@@ -349,6 +349,37 @@ class LRSchedulerConfig:
 
 
 @dataclass
+class MultiChildConfig:
+    """Configuration for multi-child generation per iteration"""
+
+    # Enable/disable multi-child generation
+    enabled: bool = False
+
+    # Number of children to generate based on sampling mode
+    num_children_exploitation: int = 1  # Conservative: refine best solution
+    num_children_exploration: int = 3  # Diverse: explore orthogonal approaches
+
+    # Selection strategy after generating children
+    # Options: "auto" (default), "best", "top_k", "pareto"
+    selection_strategy: str = "auto"
+
+    # Auto-select threshold (for "auto" strategy)
+    auto_select_threshold: int = 3  # If ≤N children, auto-select all passing min_score
+
+    # Top-K selection (for "top_k" strategy)
+    top_k: int = 2  # Keep top K diverse children
+
+    # Minimum thresholds
+    min_score_threshold: float = 0.0  # Minimum score to be considered
+    min_diversity_threshold: float = 0.3  # Minimum diversity between selected children
+
+    # Approach summarization (Phase 2)
+    use_approach_summarization: bool = True  # Use hybrid static + LLM analysis
+    code_preview_chars: int = 10000  # Code characters to include in summary prompt
+    summarization_max_tokens: int = 300  # Max tokens for LLM summary
+
+
+@dataclass
 class Config:
     """Master configuration for OpenEvolve"""
 
@@ -368,6 +399,7 @@ class Config:
     evaluator: EvaluatorConfig = field(default_factory=EvaluatorConfig)
     evolution_trace: EvolutionTraceConfig = field(default_factory=EvolutionTraceConfig)
     lr_scheduler: LRSchedulerConfig = field(default_factory=LRSchedulerConfig)
+    multi_child: MultiChildConfig = field(default_factory=MultiChildConfig)
 
     # Evolution settings
     diff_based_evolution: bool = True
@@ -393,7 +425,7 @@ class Config:
 
         # Update top-level fields
         for key, value in config_dict.items():
-            if key not in ["llm", "prompt", "database", "evaluator", "evolution_trace", "lr_scheduler"] and hasattr(config, key):
+            if key not in ["llm", "prompt", "database", "evaluator", "evolution_trace", "lr_scheduler", "multi_child"] and hasattr(config, key):
                 setattr(config, key, value)
 
         # Update nested configs
@@ -420,6 +452,8 @@ class Config:
             config.evolution_trace = EvolutionTraceConfig(**config_dict["evolution_trace"])
         if "lr_scheduler" in config_dict:
             config.lr_scheduler = LRSchedulerConfig(**config_dict["lr_scheduler"])
+        if "multi_child" in config_dict:
+            config.multi_child = MultiChildConfig(**config_dict["multi_child"])
 
         return config
 

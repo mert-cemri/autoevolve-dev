@@ -64,6 +64,10 @@ class PromptSampler:
         feature_dimensions: Optional[List[str]] = None,
         max_line_changes: Optional[int] = None,
         sampling_mode: Optional[str] = None,
+        # Multi-child generation parameters
+        previous_siblings: Optional[List[Dict[str, Any]]] = None,
+        child_index: Optional[int] = None,
+        num_children: Optional[int] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -130,6 +134,11 @@ class PromptSampler:
         # Format selection context based on sampling mode
         selection_context = self._get_selection_context(sampling_mode, program_metrics)
 
+        # Format diversity context for multi-child generation
+        diversity_context = self._get_diversity_context(
+            previous_siblings, child_index, num_children
+        )
+
         # Format mutation budget if specified
         mutation_budget = ""
         if max_line_changes is not None and diff_based_evolution:
@@ -157,6 +166,7 @@ class PromptSampler:
             artifacts=artifacts_section,
             mutation_budget=mutation_budget,
             selection_context=selection_context,
+            diversity_context=diversity_context,
             **kwargs,
         )
 
@@ -219,6 +229,93 @@ regions of the solution space. It may or may not represent optimal performance.
 {metrics_text}
 
 Your goal: Discover new approaches that might outperform current solutions.
+"""
+
+    def _get_diversity_context(
+        self,
+        previous_siblings: Optional[List[Dict[str, Any]]],
+        child_index: Optional[int],
+        num_children: Optional[int],
+    ) -> str:
+        """Generate diversity-aware guidance for multi-child generation"""
+        if previous_siblings is None or child_index is None or num_children is None:
+            return ""
+
+        # First child has no diversity requirements
+        if child_index == 0:
+            if num_children > 1:
+                return f"""## MULTI-CHILD GENERATION CONTEXT
+This is child 1 of {num_children} that will be generated from this parent.
+Subsequent children will be prompted to explore different optimization approaches.
+
+Your task: Implement your best optimization approach for this problem.
+"""
+            else:
+                return ""
+
+        # Subsequent children need diversity prompting
+        siblings_info = []
+        for sibling in previous_siblings:
+            sibling_idx = sibling.get("child_index", 0)
+
+            # Check if we have a summary (Phase 2) or code (Phase 1)
+            if "summary" in sibling and sibling["summary"] is not None:
+                # Phase 2: Use structured summary
+                summary = sibling["summary"]
+                siblings_info.append(f"""
+### Sibling {sibling_idx + 1} Summary
+**Strategy**: {summary.strategy_description}
+**Optimization Dimensions**: {', '.join(summary.optimization_dimensions) if summary.optimization_dimensions else 'None'}
+**Novel Aspects**: {', '.join(summary.novelty_aspects) if summary.novelty_aspects else 'None'}
+**Libraries Used**: {', '.join(sorted(summary.fingerprint.imports)) if summary.fingerprint.imports else 'None'}
+""")
+            else:
+                # Phase 1: Fall back to code preview
+                sibling_code = sibling.get("code", "")
+                code_lines = sibling_code.split('\n')
+                preview_lines = code_lines[:50]
+                preview = '\n'.join(preview_lines)
+                truncated = len(code_lines) > 50
+
+                siblings_info.append(f"""
+### Sibling {sibling_idx + 1} Code Preview
+```python
+{preview}
+{'...(truncated)' if truncated else ''}
+```
+""")
+
+        siblings_text = "\n".join(siblings_info)
+
+        return f"""## DIVERSITY REQUIREMENT
+You are generating child {child_index + 1} of {num_children}. Previous siblings have already been generated.
+Your solution MUST explore a DIFFERENT optimization approach.
+
+{siblings_text}
+
+---
+
+### ORTHOGONALITY GUIDANCE
+Your solution should be qualitatively different from the siblings shown above.
+
+**Specifically:**
+1. **Different optimization dimension**: Siblings have explored the dimensions listed above.
+   → You should focus on unexplored dimensions (e.g., if siblings used GPU acceleration, try algorithmic improvements or memory optimization)
+
+2. **Avoid same libraries/techniques**: Previous siblings used the libraries shown above.
+   → Prefer alternative tools or different computational approaches
+
+3. **Different core strategy**: Review the strategies described above.
+   → Think of a fundamentally different way to solve this problem
+
+**Examples of orthogonal directions:**
+- If sibling used GPU acceleration → Try algorithmic optimization or memory efficiency
+- If sibling used numerical optimization → Try geometric construction or heuristic search
+- If sibling used JAX → Try Numba, PyTorch, or pure NumPy vectorization
+- If sibling used hybrid approach → Try pure single-technique optimization
+
+**Your goal**: Maximize diversity from ALL siblings while still improving performance.
+Ask yourself: "What's the most different way to solve this that we haven't tried?"
 """
 
     def _identify_improvement_areas(

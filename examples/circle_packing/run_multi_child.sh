@@ -1,0 +1,57 @@
+#!/bin/bash
+
+# Circle Packing with Multi-Child Generation
+# Tests Phase 1-3: Multiple diverse children per iteration with hybrid summarization
+
+set -e
+
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+REPO_ROOT="$( cd "${SCRIPT_DIR}/../.." && pwd )"
+
+OUTPUT_DIR="${SCRIPT_DIR}/openevolve_output_multi_child"
+
+echo "=========================================="
+echo "Circle Packing - Multi-Child Generation"
+echo "=========================================="
+echo ""
+echo "Task: Optimize circle packing for n=26"
+echo "Category: Computational Geometry"
+echo ""
+echo "Testing multi-child generation (Phase 1-3):"
+echo "  - Exploitation: 1 child (refine best)"
+echo "  - Exploration: 3 children (orthogonal approaches)"
+echo "  - Summarization: Hybrid static + LLM analysis"
+echo "  - Selection: Auto-select ≤3, top-k for >3"
+echo ""
+echo "Configuration:"
+echo "  - Evolution mode: Diff-based"
+echo "  - Total: 100 iterations"
+echo "  - Expected: ~30 exploitation + ~70 exploration"
+echo "  - Children per iteration: 1-3 adaptive"
+echo ""
+echo "Output: ${OUTPUT_DIR}"
+echo "=========================================="
+echo ""
+
+cd "${REPO_ROOT}"
+python openevolve-run.py \
+    "${SCRIPT_DIR}/initial_program.py" \
+    "${SCRIPT_DIR}/evaluator.py" \
+    --config "${SCRIPT_DIR}/config_multi_child.yaml" \
+    --output "${OUTPUT_DIR}" \
+    --iterations 100
+
+echo ""
+echo "=========================================="
+echo "Evolution complete!"
+echo "Results saved to: ${OUTPUT_DIR}"
+echo ""
+echo "Check multi-child generation in logs:"
+echo "  grep 'Generating.*children' ${OUTPUT_DIR}/logs/*.log | head -20"
+echo ""
+echo "Check selection decisions:"
+echo "  grep 'selected.*using' ${OUTPUT_DIR}/logs/*.log | head -20"
+echo ""
+echo "View best score:"
+echo "  cat ${OUTPUT_DIR}/best/best_program_info.json | grep combined_score"
+echo "=========================================="
