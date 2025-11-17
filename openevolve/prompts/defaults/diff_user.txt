@@ -13,6 +13,10 @@
 {current_program}
 ```
 
+{selection_context}
+
+{mutation_budget}
+
 # Task
 Suggest improvements to the program that will improve its FITNESS SCORE.
 The system maintains diversity across these dimensions: {feature_dimensions}

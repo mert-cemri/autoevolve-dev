@@ -63,6 +63,7 @@ class PromptSampler:
         program_artifacts: Optional[Dict[str, Union[str, bytes]]] = None,
         feature_dimensions: Optional[List[str]] = None,
         max_line_changes: Optional[int] = None,
+        sampling_mode: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -126,6 +127,9 @@ class PromptSampler:
         if self.config.include_artifacts and program_artifacts:
             artifacts_section = self._render_artifacts(program_artifacts)
 
+        # Format selection context based on sampling mode
+        selection_context = self._get_selection_context(sampling_mode, program_metrics)
+
         # Format mutation budget if specified
         mutation_budget = ""
         if max_line_changes is not None and diff_based_evolution:
@@ -152,6 +156,7 @@ class PromptSampler:
             language=language,
             artifacts=artifacts_section,
             mutation_budget=mutation_budget,
+            selection_context=selection_context,
             **kwargs,
         )
 
@@ -173,6 +178,48 @@ class PromptSampler:
             else:
                 formatted_parts.append(f"- {name}: {value}")
         return "\n".join(formatted_parts)
+
+    def _get_selection_context(self, sampling_mode: Optional[str], metrics: Dict[str, float]) -> str:
+        """Generate context-aware guidance based on parent selection mode"""
+        if not sampling_mode:
+            return ""
+
+        metrics_text = self._format_metrics(metrics)
+
+        if sampling_mode == "exploitation":
+            return f"""## PARENT SELECTION CONTEXT
+This parent was selected from the archive of top-performing programs (elite selection).
+It represents a proven, high-quality solution with strong performance metrics.
+
+### OPTIMIZATION GUIDANCE
+- Focus on refinement and incremental improvements
+- Preserve the core algorithmic approach that makes this solution successful
+- Look for opportunities to optimize performance bottlenecks, numerical stability, or code clarity
+- Consider safer optimizations: vectorization, caching, algorithmic constants tuning
+- Avoid radical restructuring that might break what's working
+
+### PARENT METRICS
+{metrics_text}
+
+Your goal: Build upon this strong foundation to achieve even better performance.
+"""
+        else:  # exploration or weighted
+            return f"""## PARENT SELECTION CONTEXT
+This parent was selected through diversity-driven sampling to explore different
+regions of the solution space. It may or may not represent optimal performance.
+
+### EXPLORATION GUIDANCE
+- Consider alternative algorithmic approaches or techniques
+- Experiment with different libraries, methods, or paradigms
+- Don't be constrained by the parent's approach - it's a starting point, not a template
+- Look for opportunities to try fundamentally different algorithms or novel techniques
+- Balance creativity with correctness - new ideas should still produce valid solutions
+
+### PARENT METRICS
+{metrics_text}
+
+Your goal: Discover new approaches that might outperform current solutions.
+"""
 
     def _identify_improvement_areas(
         self,

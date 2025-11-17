@@ -361,7 +361,7 @@ class ProgramDatabase:
         """
         return self.programs.get(program_id)
 
-    def sample(self, num_inspirations: Optional[int] = None) -> Tuple[Program, List[Program]]:
+    def sample(self, num_inspirations: Optional[int] = None) -> Tuple[Program, List[Program], str]:
         """
         Sample a program and inspirations for the next evolution step
 
@@ -369,22 +369,22 @@ class ProgramDatabase:
             num_inspirations: Number of inspiration programs to sample (defaults to 5 for backward compatibility)
 
         Returns:
-            Tuple of (parent_program, inspiration_programs)
+            Tuple of (parent_program, inspiration_programs, sampling_mode)
         """
         # Select parent program
-        parent = self._sample_parent()
+        parent, sampling_mode = self._sample_parent()
 
         # Select inspirations
         if num_inspirations is None:
             num_inspirations = 5  # Default for backward compatibility
         inspirations = self._sample_inspirations(parent, n=num_inspirations)
 
-        logger.debug(f"Sampled parent {parent.id} and {len(inspirations)} inspirations")
-        return parent, inspirations
+        logger.debug(f"Sampled parent {parent.id} and {len(inspirations)} inspirations (mode: {sampling_mode})")
+        return parent, inspirations, sampling_mode
 
     def sample_from_island(
         self, island_id: int, num_inspirations: Optional[int] = None
-    ) -> Tuple[Program, List[Program]]:
+    ) -> Tuple[Program, List[Program], str]:
         """
         Sample a program and inspirations from a specific island without modifying current_island
 
@@ -399,7 +399,7 @@ class ProgramDatabase:
             num_inspirations: Number of inspiration programs to sample (defaults to 5)
 
         Returns:
-            Tuple of (parent_program, inspiration_programs)
+            Tuple of (parent_program, inspiration_programs, sampling_mode)
         """
         # Ensure valid island ID
         island_id = island_id % len(self.islands)
@@ -452,7 +452,7 @@ class ProgramDatabase:
             f"Sampled parent {parent.id} and {len(inspirations)} inspirations from island {island_id} "
             f"(mode: {sampling_mode}, rand_val: {rand_val:.3f})"
         )
-        return parent, inspirations
+        return parent, inspirations, sampling_mode
 
     def get_best_program(self, metric: Optional[str] = None) -> Optional[Program]:
         """
@@ -1229,25 +1229,25 @@ class ProgramDatabase:
                     f"Island {island_idx}: New best program {program.id} replaces {old_id}"
                 )
 
-    def _sample_parent(self) -> Program:
+    def _sample_parent(self) -> Tuple[Program, str]:
         """
         Sample a parent program from the current island for the next evolution step
 
         Returns:
-            Parent program from current island
+            Tuple of (parent program from current island, sampling_mode)
         """
         # Use exploration_ratio and exploitation_ratio to decide sampling strategy
         rand_val = random.random()
 
         if rand_val < self.config.exploration_ratio:
             # EXPLORATION: Sample from current island (diverse sampling)
-            return self._sample_exploration_parent()
+            return self._sample_exploration_parent(), "exploration"
         elif rand_val < self.config.exploration_ratio + self.config.exploitation_ratio:
             # EXPLOITATION: Sample from archive (elite programs)
-            return self._sample_exploitation_parent()
+            return self._sample_exploitation_parent(), "exploitation"
         else:
             # RANDOM: Sample from any program (remaining probability)
-            return self._sample_random_parent()
+            return self._sample_random_parent(), "exploration"
 
     def _sample_exploration_parent(self) -> Program:
         """

@@ -13,6 +13,8 @@
 {current_program}
 ```
 
+{selection_context}
+
 # Task
 Rewrite the program to improve its FITNESS SCORE.
 The system maintains diversity across these dimensions: {feature_dimensions}

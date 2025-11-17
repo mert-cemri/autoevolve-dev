@@ -48,7 +48,7 @@ async def run_iteration_with_shared_db(
 
     try:
         # Sample parent and inspirations from database
-        parent, inspirations = database.sample(num_inspirations=config.prompt.num_top_programs)
+        parent, inspirations, sampling_mode = database.sample(num_inspirations=config.prompt.num_top_programs)
 
         # Get artifacts for the parent program if available
         parent_artifacts = database.get_artifacts(parent.id)
@@ -71,6 +71,7 @@ async def run_iteration_with_shared_db(
             diff_based_evolution=config.diff_based_evolution,
             program_artifacts=parent_artifacts if parent_artifacts else None,
             feature_dimensions=database.config.feature_dimensions,
+            sampling_mode=sampling_mode,
         )
 
         result = Result(parent=parent)

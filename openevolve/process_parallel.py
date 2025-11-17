@@ -180,6 +180,7 @@ def _run_iteration_worker(
             program_artifacts=parent_artifacts,
             feature_dimensions=db_snapshot.get("feature_dimensions", []),
             max_line_changes=db_snapshot.get("max_line_changes"),
+            sampling_mode=db_snapshot.get("sampling_mode"),
         )
 
         iteration_start = time.time()
@@ -708,7 +709,7 @@ class ProcessParallelController:
 
             # Use thread-safe sampling that doesn't modify shared state
             # This fixes the race condition from GitHub issue #246
-            parent, inspirations = self.database.sample_from_island(
+            parent, inspirations, sampling_mode = self.database.sample_from_island(
                 island_id=target_island,
                 num_inspirations=self.config.prompt.num_top_programs
             )
@@ -716,6 +717,7 @@ class ProcessParallelController:
             # Create database snapshot with current iteration for LR scheduling
             db_snapshot = self._create_database_snapshot(iteration)
             db_snapshot["sampling_island"] = target_island  # Mark which island this is for
+            db_snapshot["sampling_mode"] = sampling_mode  # Track exploration vs exploitation
 
             # Log LR if scheduler is active
             if db_snapshot.get("max_line_changes") is not None:
