@@ -90,11 +90,13 @@ async def run_iteration_with_shared_db(
                 logger.warning(f"Iteration {iteration+1}: No valid diffs found in response")
                 return None
 
-            # Apply the diffs
             child_code = apply_diff(parent.code, llm_response)
+            if child_code is None:
+                logger.warning(f"Iteration {iteration+1}: Invalid diff applied to parent code")
+                return None
+
             changes_summary = format_diff_summary(diff_blocks)
         else:
-            # Parse full rewrite
             new_code = parse_full_rewrite(llm_response, config.language)
 
             if not new_code:

@@ -212,6 +212,10 @@ def _run_iteration_worker(
                         continue
 
                     child_code = apply_diff(parent.code, llm_response)
+                    if child_code is None:
+                        logger.warning(f"Invalid diff applied to parent code for candidate {k_idx+1}/{k_children}")
+                        continue
+
                     changes_summary = format_diff_summary(diff_blocks)
                 else:
                     from openevolve.utils.code_utils import parse_full_rewrite

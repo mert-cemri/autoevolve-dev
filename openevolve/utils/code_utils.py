@@ -37,7 +37,7 @@ def parse_evolve_blocks(code: str) -> List[Tuple[int, int, str]]:
     return blocks
 
 
-def apply_diff(original_code: str, diff_text: str) -> str:
+def apply_diff(original_code: str, diff_text: str) -> str | None:
     """
     Apply a diff to the original code
 
@@ -46,26 +46,34 @@ def apply_diff(original_code: str, diff_text: str) -> str:
         diff_text: Diff in the SEARCH/REPLACE format
 
     Returns:
-        Modified code
+        Modified code or None if the diff is not valid 
     """
-    # Split into lines for easier processing
+    evolve_blocks = parse_evolve_blocks(original_code)
+    def check_line_numbers(start_line: int, end_line: int) -> bool: # inclusive
+        return any(block[0] <= start_line <= block[1] and block[0] <= end_line <= block[1] for block in evolve_blocks)
+
     original_lines = original_code.split("\n")
     result_lines = original_lines.copy()
 
-    # Extract diff blocks
     diff_blocks = extract_diffs(diff_text)
 
-    # Apply each diff block
+    valid_diffs = [] 
+    last_end_line = 0
     for search_text, replace_text in diff_blocks:
         search_lines = search_text.split("\n")
         replace_lines = replace_text.split("\n")
 
-        # Find where the search pattern starts in the original code
-        for i in range(len(result_lines) - len(search_lines) + 1):
+        for i in range(last_end_line + 1, len(result_lines) - len(search_lines) + 1):
             if result_lines[i : i + len(search_lines)] == search_lines:
-                # Replace the matched section
-                result_lines[i : i + len(search_lines)] = replace_lines
+                if not check_line_numbers(i, i + len(search_lines) - 1):
+                    return None
+
+                valid_diffs.append((i, i + len(search_lines) - 1, replace_lines))
+                last_end_line = i + len(search_lines) - 1
                 break
+
+    for start_line, end_line, replace_lines in reversed(valid_diffs):
+        result_lines[start_line : end_line + 1] = replace_lines
 
     return "\n".join(result_lines)
 
