@@ -8,7 +8,7 @@ set -e
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 REPO_ROOT="$( cd "${SCRIPT_DIR}/../.." && pwd )"
 
-OUTPUT_DIR="${SCRIPT_DIR}/openevolve_output_multi_child"
+OUTPUT_DIR="${SCRIPT_DIR}/openevolve_output_multi_child_v2"
 
 echo "=========================================="
 echo "Circle Packing - Multi-Child Generation"

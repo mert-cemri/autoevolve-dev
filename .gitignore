@@ -1,7 +1,8 @@
 results/
 examples/lm_eval/prompts/system_message.txt
 examples/lm_eval/prompts/evaluator_system_message.txt
-
+MULTI_CHILD_GENERATION.md
+MULTI_CHILD_INTEGRATION_VERIFIED.md
 # Python
 __pycache__/
 *.py[cod]

@@ -34,6 +34,19 @@ class SerializableResult:
     error: Optional[str] = None
 
 
+@dataclass
+class MultiChildSerializableResult:
+    """Result for multi-child generation that can be pickled"""
+
+    children: List[Dict[str, Any]] = None  # List of child_program dicts
+    parent_id: Optional[str] = None
+    iteration_time: float = 0.0
+    iteration: int = 0
+    error: Optional[str] = None
+    num_generated: int = 0  # Total generated
+    num_selected: int = 0  # Number selected after filtering
+
+
 def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = None) -> None:
     """Initialize worker process with necessary components"""
     import os
@@ -57,6 +70,7 @@ def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = Non
         LLMConfig,
         PromptConfig,
         LLMModelConfig,
+        MultiChildConfig,
     )
 
     # Reconstruct model objects
@@ -74,15 +88,21 @@ def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = Non
     database_config = DatabaseConfig(**config_dict["database"])
     evaluator_config = EvaluatorConfig(**config_dict["evaluator"])
 
+    # Create multi_child config if present
+    multi_child_config = None
+    if "multi_child" in config_dict and config_dict["multi_child"] is not None:
+        multi_child_config = MultiChildConfig(**config_dict["multi_child"])
+
     _worker_config = Config(
         llm=llm_config,
         prompt=prompt_config,
         database=database_config,
         evaluator=evaluator_config,
+        multi_child=multi_child_config if multi_child_config else MultiChildConfig(),
         **{
             k: v
             for k, v in config_dict.items()
-            if k not in ["llm", "prompt", "database", "evaluator"]
+            if k not in ["llm", "prompt", "database", "evaluator", "multi_child"]
         },
     )
     _worker_evaluation_file = evaluation_file
@@ -274,6 +294,198 @@ def _run_iteration_worker(
         return SerializableResult(error=str(e), iteration=iteration)
 
 
+def _run_multi_child_iteration_worker(
+    iteration: int, db_snapshot: Dict[str, Any], parent_id: str, inspiration_ids: List[str]
+) -> MultiChildSerializableResult:
+    """Run multi-child generation in a worker process"""
+    try:
+        _lazy_init_worker_components()
+
+        iteration_start = time.time()
+
+        # Reconstruct programs from snapshot
+        programs = {pid: Program(**prog_dict) for pid, prog_dict in db_snapshot["programs"].items()}
+        parent = programs[parent_id]
+        inspirations = [programs[pid] for pid in inspiration_ids if pid in programs]
+
+        # Get parent artifacts and island context
+        parent_artifacts = db_snapshot["artifacts"].get(parent_id)
+        parent_island = parent.metadata.get("island", db_snapshot["current_island"])
+        island_programs = [
+            programs[pid] for pid in db_snapshot["islands"][parent_island] if pid in programs
+        ]
+        island_programs.sort(
+            key=lambda p: p.metrics.get("combined_score", safe_numeric_average(p.metrics)),
+            reverse=True,
+        )
+        programs_for_prompt = island_programs[:_worker_config.prompt.num_top_programs + _worker_config.prompt.num_diverse_programs]
+
+        # Determine number of children based on sampling mode
+        sampling_mode = db_snapshot.get("sampling_mode", "exploration")
+        if sampling_mode == "exploitation":
+            num_children = _worker_config.multi_child.num_children_exploitation
+        else:
+            num_children = _worker_config.multi_child.num_children_exploration
+
+        logger.info(f"Worker iteration {iteration+1}: Generating {num_children} children (mode: {sampling_mode})")
+
+        # Generate children sequentially with orthogonalization
+        children_dicts = []
+        previous_siblings = []
+
+        for child_idx in range(num_children):
+            logger.debug(f"Generating child {child_idx + 1}/{num_children}")
+
+            # Build diversity-aware prompt
+            prompt = _worker_prompt_sampler.build_prompt(
+                current_program=parent.code,
+                parent_program=parent.code,
+                program_metrics=parent.metrics,
+                previous_programs=[],
+                top_programs=[p.to_dict() for p in programs_for_prompt],
+                inspirations=[p.to_dict() for p in inspirations],
+                language=_worker_config.language,
+                evolution_round=iteration,
+                diff_based_evolution=_worker_config.diff_based_evolution,
+                program_artifacts=parent_artifacts,
+                feature_dimensions=db_snapshot.get("feature_dimensions", []),
+                max_line_changes=db_snapshot.get("max_line_changes"),
+                sampling_mode=sampling_mode,
+                # Multi-child specific
+                previous_siblings=previous_siblings,
+                child_index=child_idx,
+                num_children=num_children,
+            )
+
+            # Generate code modification
+            try:
+                llm_response = asyncio.run(
+                    _worker_llm_ensemble.generate_with_context(
+                        system_message=prompt["system"],
+                        messages=[{"role": "user", "content": prompt["user"]}],
+                    )
+                )
+            except Exception as e:
+                logger.warning(f"Child {child_idx + 1} LLM generation failed: {e}")
+                continue
+
+            if llm_response is None:
+                logger.warning(f"Child {child_idx + 1}: LLM returned None")
+                continue
+
+            # Parse the response
+            if _worker_config.diff_based_evolution:
+                from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+
+                diff_blocks = extract_diffs(llm_response)
+                if not diff_blocks:
+                    logger.warning(f"Child {child_idx + 1}: No valid diffs found")
+                    continue
+
+                child_code = apply_diff(parent.code, llm_response)
+                changes_summary = format_diff_summary(diff_blocks)
+            else:
+                from openevolve.utils.code_utils import parse_full_rewrite
+
+                new_code = parse_full_rewrite(llm_response, _worker_config.language)
+                if not new_code:
+                    logger.warning(f"Child {child_idx + 1}: No valid code found")
+                    continue
+
+                child_code = new_code
+                changes_summary = "Full rewrite"
+
+            # Check code length
+            if len(child_code) > _worker_config.max_code_length:
+                logger.warning(f"Child {child_idx + 1}: Code too long ({len(child_code)} > {_worker_config.max_code_length})")
+                continue
+
+            # Evaluate the child program
+            import uuid as uuid_module
+            child_id = str(uuid_module.uuid4())
+
+            try:
+                child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
+            except Exception as e:
+                logger.warning(f"Child {child_idx + 1} evaluation failed: {e}")
+                continue
+
+            # Handle artifacts
+            artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+
+            # Set template_key
+            template_key = "full_rewrite_user" if not _worker_config.diff_based_evolution else "diff_user"
+
+            # Create child program dict
+            child_program = Program(
+                id=child_id,
+                code=child_code,
+                language=_worker_config.language,
+                parent_id=parent.id,
+                generation=parent.generation + 1,
+                metrics=child_metrics,
+                iteration_found=iteration,
+                metadata={
+                    "changes": changes_summary,
+                    "parent_metrics": parent.metrics,
+                    "child_index": child_idx,
+                    "sampling_mode": sampling_mode,
+                    "island": parent_island,
+                },
+                prompts={
+                    template_key: {
+                        "system": prompt["system"],
+                        "user": prompt["user"],
+                        "responses": [llm_response] if llm_response is not None else [],
+                    }
+                } if _worker_config.database.log_prompts else None,
+            )
+
+            children_dicts.append({
+                "program": child_program.to_dict(),
+                "artifacts": artifacts,
+            })
+
+            # Add to previous siblings for next child's prompt
+            # Phase 1: Use code preview (Phase 2 summarization would go here)
+            previous_siblings.append({
+                "code": child_code,
+                "child_index": child_idx,
+            })
+
+        # Apply selection strategy to filter children
+        from openevolve.utils.metrics_utils import get_fitness_score
+
+        num_generated = len(children_dicts)
+        selected_children = []
+
+        # Simple filter by min_score_threshold for now
+        for child_dict in children_dicts:
+            metrics = child_dict["program"]["metrics"]
+            fitness = get_fitness_score(metrics, [])
+
+            if fitness >= _worker_config.multi_child.min_score_threshold:
+                selected_children.append(child_dict)
+
+        num_selected = len(selected_children)
+        iteration_time = time.time() - iteration_start
+
+        logger.info(f"Worker iteration {iteration+1}: Generated {num_generated} children, selected {num_selected}")
+
+        return MultiChildSerializableResult(
+            children=selected_children,
+            parent_id=parent.id,
+            iteration_time=iteration_time,
+            iteration=iteration,
+            num_generated=num_generated,
+            num_selected=num_selected,
+        )
+
+    except Exception as e:
+        logger.exception(f"Error in multi-child worker iteration {iteration}")
+        return MultiChildSerializableResult(error=str(e), iteration=iteration, children=[])
+
+
 class ProcessParallelController:
     """Controller for process-based parallel evolution"""
 
@@ -327,6 +539,7 @@ class ProcessParallelController:
             "max_code_length": config.max_code_length,
             "language": config.language,
             "file_suffix": self.file_suffix,
+            "multi_child": asdict(config.multi_child) if config.multi_child else None,
         }
 
     def start(self) -> None:
@@ -478,6 +691,148 @@ class ProcessParallelController:
 
                 if result.error:
                     logger.warning(f"Iteration {completed_iteration} error: {result.error}")
+                elif isinstance(result, MultiChildSerializableResult):
+                    # Handle multi-child result
+                    if not result.children:
+                        logger.warning(f"Iteration {completed_iteration}: No children generated/selected")
+                    else:
+                        logger.info(
+                            f"Iteration {completed_iteration}: {result.num_selected}/{result.num_generated} "
+                            f"children selected from multi-child generation"
+                        )
+
+                        # Add each selected child to database
+                        for child_dict in result.children:
+                            child_program = Program(**child_dict["program"])
+
+                            # Add to database
+                            self.database.add(child_program, iteration=completed_iteration)
+
+                            # Store artifacts
+                            if child_dict.get("artifacts"):
+                                self.database.store_artifacts(child_program.id, child_dict["artifacts"])
+
+                            # Log evolution trace
+                            if self.evolution_tracer:
+                                parent_program = self.database.get(result.parent_id) if result.parent_id else None
+                                if parent_program:
+                                    island_id = child_program.metadata.get("island", self.database.current_island)
+
+                                    # Get prompt from child program's prompts dict
+                                    prompt = None
+                                    llm_response = None
+                                    if child_program.prompts:
+                                        template_key = "full_rewrite_user" if not self.config.diff_based_evolution else "diff_user"
+                                        prompt_data = child_program.prompts.get(template_key, {})
+                                        prompt = {
+                                            "system": prompt_data.get("system"),
+                                            "user": prompt_data.get("user"),
+                                        }
+                                        responses = prompt_data.get("responses", [])
+                                        llm_response = responses[0] if responses else None
+
+                                    self.evolution_tracer.log_trace(
+                                        iteration=completed_iteration,
+                                        parent_program=parent_program,
+                                        child_program=child_program,
+                                        prompt=prompt,
+                                        llm_response=llm_response,
+                                        artifacts=child_dict.get("artifacts"),
+                                        island_id=island_id,
+                                        metadata={
+                                            "iteration_time": result.iteration_time,
+                                            "changes": child_program.metadata.get("changes", ""),
+                                            "child_index": child_program.metadata.get("child_index", 0),
+                                        }
+                                    )
+
+                            # Log child info
+                            logger.info(
+                                f"  Child {child_program.metadata.get('child_index', '?')}: "
+                                f"Program {child_program.id} (parent: {result.parent_id})"
+                            )
+
+                            if child_program.metrics:
+                                metrics_str = ", ".join(
+                                    [
+                                        f"{k}={v:.4f}" if isinstance(v, (int, float)) else f"{k}={v}"
+                                        for k, v in child_program.metrics.items()
+                                    ]
+                                )
+                                logger.info(f"    Metrics: {metrics_str}")
+
+                        # Island management (only increment once per iteration, not per child)
+                        if (
+                            completed_iteration > start_iteration
+                            and current_island_counter >= programs_per_island
+                        ):
+                            self.database.next_island()
+                            current_island_counter = 0
+                            logger.debug(f"Switched to island {self.database.current_island}")
+
+                        current_island_counter += 1
+                        self.database.increment_island_generation()
+
+                        # Check migration
+                        if self.database.should_migrate():
+                            logger.info(f"Performing migration at iteration {completed_iteration}")
+                            self.database.migrate_programs()
+                            self.database.log_island_status()
+
+                        # Check for new best among all children
+                        best_child = self.database.get_best_program()
+                        if best_child and best_child.iteration_found == completed_iteration:
+                            logger.info(
+                                f"🌟 New best solution found at iteration {completed_iteration}: "
+                                f"{best_child.id}"
+                            )
+
+                        # Checkpoint callback
+                        if (
+                            completed_iteration > 0
+                            and completed_iteration % self.config.checkpoint_interval == 0
+                        ):
+                            logger.info(
+                                f"Checkpoint interval reached at iteration {completed_iteration}"
+                            )
+                            self.database.log_island_status()
+                            if checkpoint_callback:
+                                checkpoint_callback(completed_iteration)
+
+                        # Early stopping check (use best child's score)
+                        if early_stopping_enabled and best_child and best_child.metrics:
+                            current_score = None
+                            if self.config.early_stopping_metric in best_child.metrics:
+                                current_score = best_child.metrics[self.config.early_stopping_metric]
+                            elif self.config.early_stopping_metric == "combined_score":
+                                current_score = safe_numeric_average(best_child.metrics)
+                            else:
+                                logger.warning(
+                                    f"Early stopping metric '{self.config.early_stopping_metric}' not found, using safe numeric average"
+                                )
+                                current_score = safe_numeric_average(best_child.metrics)
+
+                            if current_score is not None:
+                                if current_score > best_score + self.config.convergence_threshold:
+                                    best_score = current_score
+                                    iterations_without_improvement = 0
+                                    logger.debug(
+                                        f"Early stopping: New best score {best_score:.4f}, resetting patience counter"
+                                    )
+                                else:
+                                    iterations_without_improvement += 1
+                                    logger.debug(
+                                        f"Early stopping: No improvement for {iterations_without_improvement}/{self.config.early_stopping_patience} iterations"
+                                    )
+
+                                if iterations_without_improvement >= self.config.early_stopping_patience:
+                                    logger.info(
+                                        f"Early stopping triggered: No improvement for {self.config.early_stopping_patience} iterations. "
+                                        f"Best {self.config.early_stopping_metric}: {best_score:.4f}"
+                                    )
+                                    self.early_stopping_triggered = True
+                                    break
+
                 elif result.child_program_dict:
                     # Reconstruct program from dict
                     child_program = Program(**result.child_program_dict)
@@ -723,14 +1078,25 @@ class ProcessParallelController:
             if db_snapshot.get("max_line_changes") is not None:
                 logger.debug(f"Iteration {iteration}: max_line_changes={db_snapshot['max_line_changes']}")
 
-            # Submit to process pool
-            future = self.executor.submit(
-                _run_iteration_worker,
-                iteration,
-                db_snapshot,
-                parent.id,
-                [insp.id for insp in inspirations],
-            )
+            # Submit to process pool - route based on multi-child config
+            if self.config.multi_child and self.config.multi_child.enabled:
+                # Multi-child generation
+                future = self.executor.submit(
+                    _run_multi_child_iteration_worker,
+                    iteration,
+                    db_snapshot,
+                    parent.id,
+                    [insp.id for insp in inspirations],
+                )
+            else:
+                # Single child generation (original behavior)
+                future = self.executor.submit(
+                    _run_iteration_worker,
+                    iteration,
+                    db_snapshot,
+                    parent.id,
+                    [insp.id for insp in inspirations],
+                )
 
             return future
 
