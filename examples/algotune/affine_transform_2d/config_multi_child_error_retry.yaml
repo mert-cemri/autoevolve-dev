@@ -1,0 +1,159 @@
+# Affine Transform 2D (AlgoTune) with Multi-Child Generation
+# Tests Phase 1-3 of multi-child generation:
+# - Multiple diverse children per iteration (3 during exploration, 1 during exploitation)
+# - Hybrid static + LLM approach summarization
+# - Auto-select strategy (keep all ≤3 passing threshold)
+#  - Generation error retry (2 retries = 3 total attempts)
+
+search_strategy: "map_elites"
+
+# General settings
+max_iterations: 100
+checkpoint_interval: 10
+log_level: "INFO"
+random_seed: 42
+diff_based_evolution: true
+max_code_length: 20000
+max_generation_retries: 2  # Number of retries for generation failures (2 retries = 3 total attempts)
+max_evaluation_error_retries: 2  # Number of retries for generation when evaluation fails (2 retries = 3 total attempts)
+
+# LLM Configuration
+llm:
+  primary_model: "gpt-5"
+  primary_model_weight: 0.8
+  secondary_model: "gpt-5-mini"
+  secondary_model_weight: 0.2
+  temperature: 0.4
+  max_tokens: 128000
+  timeout: 150
+  retries: 3
+
+lr_scheduler:
+  scheduler_type: "warmup_cosine"
+  initial_lr: 5
+  min_lr: 2
+  max_lr: 20
+  warmup_iterations: 30
+  cosine_cycles: 1.0
+
+# Prompt Configuration
+prompt:
+  system_message: |
+    SETTING:
+    You're an autonomous programmer tasked with solving a specific problem. You are to use the commands defined below to accomplish this task. Every message you send incurs a cost—you will be informed of your usage and remaining budget by the system.
+    You will be evaluated based on the best-performing piece of code you produce, even if the final code doesn't work or compile (as long as it worked at some point and achieved a score, you will be eligible).
+    Apart from the default Python packages, you have access to the following additional packages:
+     - cryptography
+     - cvxpy
+     - cython
+     - dace
+     - dask
+     - diffrax
+     - ecos
+     - faiss-cpu
+     - hdbscan
+     - highspy
+     - jax
+     - networkx
+     - numba
+     - numpy
+     - ortools
+     - pandas
+     - pot
+     - psutil
+     - pulp
+     - pyomo
+     - python-sat
+     - pythran
+     - scikit-learn
+     - scipy
+     - sympy
+     - torch
+    Your primary objective is to optimize the `solve` function to run as as fast as possible, while returning the optimal solution.
+    You will receive better scores the quicker your solution runs, and you will be penalized for exceeding the time limit or returning non-optimal solutions.
+
+    Below you find the description of the task you will have to solve. Read it carefully and understand what the problem is and what your solver should do.
+
+    You are an expert programmer specializing in signal_processing algorithms. Your task is to improve the affine_transform_2d algorithm implementation with baseline comparison.
+
+    The problem description is:
+    2D Affine Transform
+
+    Apply a 2D affine transformation to an input image (2D array). The transformation is defined by a 2x3 matrix which combines rotation, scaling, shearing, and translation. This task uses cubic spline interpolation (order=3) and handles boundary conditions using the 'constant' mode (padding with 0).
+
+    Focus on improving the solve method to correctly handle the input format and produce valid solutions efficiently. Your solution will be compared against the reference AlgoTune baseline implementation to measure speedup and correctness.
+
+    PERFORMANCE OPTIMIZATION OPPORTUNITIES:
+    You have access to high-performance libraries that can provide significant speedups:
+
+    • **JAX** - JIT compilation for numerical computations
+
+    • **Numba** - Alternative JIT compilation, often simpler to use
+
+    • **scipy optimizations** - Direct BLAS/LAPACK access and specialized algorithms
+      Many scipy functions have optimized implementations worth exploring
+
+    • **Vectorization** - Look for opportunities to replace loops with array operations
+
+  num_top_programs: 5
+  num_diverse_programs: 5
+  include_artifacts: true
+
+# Database Configuration with Exploration/Exploitation ratios
+database:
+  population_size: 1000
+  archive_size: 100
+  num_islands: 4
+
+  # Parent selection strategy (context-aware prompting based on mode)
+  elite_selection_ratio: 0.1     # For inspiration programs only
+  exploration_ratio: 0.30        # 30% random sampling → "try new approaches" prompt
+  exploitation_ratio: 0.60       # 60% archive/elite → "refine this solution" prompt
+  # Remaining 10% uses weighted sampling → exploration prompt
+
+  # NO feature_dimensions - let it use defaults based on evaluator metrics
+  feature_bins: 10
+
+  # Migration parameters
+  migration_interval: 20
+  migration_rate: 0.1
+
+# Evaluator Configuration
+evaluator:
+  timeout: 200
+  max_retries: 3
+
+  # Cascade evaluation
+  cascade_evaluation: true
+  cascade_thresholds: [0.5, 0.8]
+
+  # Parallel evaluations
+  parallel_evaluations: 4
+
+# AlgoTune task-specific configuration
+algotune:
+  num_trials: 5
+  data_size: 100
+  timeout: 300
+  num_runs: 3
+  warmup_runs: 1
+
+# Multi-Child Generation (NEW - Phase 1-3)
+multi_child:
+  enabled: true
+
+  # Adaptive number of children based on sampling mode
+  num_children_exploitation: 2  # Conservative: refine best solution
+  num_children_exploration: 3   # Diverse: explore 3 orthogonal approaches
+
+  # Selection strategy
+  selection_strategy: "auto"           # Auto-select ≤3, top-k for >3
+  auto_select_threshold: 3             # Keep all if ≤3 children
+  top_k: 2                             # If >3, keep top 2 diverse
+  min_score_threshold: 0.3             # Minimum score to consider
+  min_diversity_threshold: 0.3         # Minimum diversity for top-k
+
+  # Approach summarization (Phase 2)
+  use_approach_summarization: true     # Use hybrid static + LLM analysis
+  code_preview_chars: 10000            # Code chars for LLM summary
+  summarization_max_tokens: 300        # Max tokens for summary

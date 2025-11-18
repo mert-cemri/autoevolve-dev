@@ -20,6 +20,41 @@ from openevolve.utils.metrics_utils import safe_numeric_average
 logger = logging.getLogger(__name__)
 
 
+def _should_retry_generation(artifacts: Optional[Dict[str, Any]], metrics: Dict[str, float]) -> bool:
+    """
+    Determine if generation should be retried based on evaluation result.
+    
+    Returns True if evaluation indicates an error occurred that can be fixed by regenerating.
+    This is generalizable because:
+    - Artifacts with stderr/traceback = exception occurred (code error)
+    - Metrics with 'error' key = evaluation failed (code error)
+    - These errors are generally retryable (syntax, import, runtime)
+    
+    Args:
+        artifacts: Artifacts dictionary from evaluation (may be None)
+        metrics: Metrics dictionary from evaluation (should be dict, but defensive check)
+        
+    Returns:
+        True if generation should be retried, False otherwise
+    """
+    # Defensive check: ensure metrics is a dict
+    if not isinstance(metrics, dict):
+        return False
+    
+    # Check if metrics indicate an error
+    # Evaluator returns {"error": 0.0} when evaluation fails
+    has_error_metric = 'error' in metrics and metrics.get('error', 0.0) == 0.0
+    
+    # Check if artifacts contain error info from exception
+    # Artifacts with stderr/traceback are only stored when exceptions occur
+    has_exception_error = False
+    if artifacts:
+        has_exception_error = ('stderr' in artifacts or 'traceback' in artifacts)
+    
+    # Retry if either indicates an error (defensive check)
+    return has_error_metric or has_exception_error
+
+
 @dataclass
 class SerializableResult:
     """Result that can be pickled and sent between processes"""
@@ -205,61 +240,202 @@ def _run_iteration_worker(
 
         iteration_start = time.time()
 
-        # Generate code modification (sync wrapper for async)
-        try:
-            llm_response = asyncio.run(
-                _worker_llm_ensemble.generate_with_context(
-                    system_message=prompt["system"],
-                    messages=[{"role": "user", "content": prompt["user"]}],
-                )
-            )
-        except Exception as e:
-            logger.error(f"LLM generation failed: {e}")
-            return SerializableResult(error=f"LLM generation failed: {str(e)}", iteration=iteration)
+        # Retry loop for evaluation errors (outer loop)
+        max_eval_error_retries = getattr(_worker_config, 'max_evaluation_error_retries', 0)
+        llm_response = None
+        child_code = None
+        changes_summary = None
+        last_error = None
+        eval_error_msg = None
+        child_id = None
+        child_metrics = None
+        artifacts = None
 
-        # Check for None response
-        if llm_response is None:
-            return SerializableResult(error="LLM returned None response", iteration=iteration)
+        for eval_retry_attempt in range(max_eval_error_retries + 1):
+            # Retry loop for generation failures (inner loop)
+            max_gen_retries = getattr(_worker_config, 'max_generation_retries', 0)
+            llm_response = None
+            child_code = None
+            changes_summary = None
+            last_error = None
 
-        # Parse response based on evolution mode
-        if _worker_config.diff_based_evolution:
-            from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+            # Create copy of user message for retry attempts (don't modify original prompt)
+            user_message = prompt["user"]
+            if eval_retry_attempt > 0 and eval_error_msg:
+                # Add evaluation error retry note
+                eval_retry_note = f"""
 
-            diff_blocks = extract_diffs(llm_response)
-            if not diff_blocks:
+{'='*80}
+EVALUATION ERROR RETRY ATTEMPT {eval_retry_attempt + 1} of {max_eval_error_retries + 1}
+{'='*80}
+
+PREVIOUS EVALUATION FAILED: {eval_error_msg}
+
+IMPORTANT: The previous generation was successful, but evaluation failed with an error.
+Please fix the code to resolve this error. Common issues include:
+- Syntax errors (missing colons, parentheses, etc.)
+- Import errors (missing or incorrect imports)
+- Missing functions or attributes
+- Runtime errors (incorrect code logic)
+
+Please review and fix the code carefully.
+{'='*80}
+
+"""
+                user_message = prompt["user"] + eval_retry_note
+
+            for gen_attempt in range(max_gen_retries + 1):
+                # Create copy of user message for retry attempts (don't modify original prompt)
+                gen_user_message = user_message  # Use outer loop's user_message (may include eval error note)
+                if gen_attempt > 0:
+                    # Add clear, visible retry note
+                    retry_note = f"""
+
+{'='*80}
+GENERATION RETRY ATTEMPT {gen_attempt + 1} of {max_gen_retries + 1}
+{'='*80}
+
+PREVIOUS ATTEMPT FAILED: {last_error}
+
+IMPORTANT: This is a retry attempt. The previous generation attempt failed due to a formatting or validation error.
+Please ensure your response:
+- Follows the EXACT format required ({'diff format' if _worker_config.diff_based_evolution else 'code block format'})
+- Contains valid, parseable code
+- Does not exceed the maximum code length limit
+- Is complete and well-formed
+
+Please be extra careful with formatting and ensure your response is correct.
+{'='*80}
+
+"""
+                    gen_user_message = user_message + retry_note
+
+                # Generate code modification (sync wrapper for async)
+                try:
+                    llm_response = asyncio.run(
+                        _worker_llm_ensemble.generate_with_context(
+                            system_message=prompt["system"],
+                            messages=[{"role": "user", "content": gen_user_message}],
+                        )
+                    )
+                except Exception as e:
+                    last_error = f"LLM generation failed: {str(e)}"
+                    logger.error(f"Generation attempt {gen_attempt + 1}: {last_error}")
+                    if gen_attempt < max_gen_retries:
+                        continue
+                    return SerializableResult(error=last_error, iteration=iteration)
+
+                # Check for None response
+                if llm_response is None:
+                    last_error = "LLM returned None response"
+                    logger.warning(f"Generation attempt {gen_attempt + 1}: {last_error}")
+                    if gen_attempt < max_gen_retries:
+                        continue
+                    return SerializableResult(error=last_error, iteration=iteration)
+
+                # Parse response based on evolution mode
+                if _worker_config.diff_based_evolution:
+                    from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+
+                    diff_blocks = extract_diffs(llm_response)
+                    if not diff_blocks:
+                        last_error = "No valid diffs found in response"
+                        logger.warning(f"Generation attempt {gen_attempt + 1}: {last_error}")
+                        if gen_attempt < max_gen_retries:
+                            continue
+                        return SerializableResult(error=last_error, iteration=iteration)
+
+                    child_code = apply_diff(parent.code, llm_response)
+                    changes_summary = format_diff_summary(diff_blocks)
+                else:
+                    from openevolve.utils.code_utils import parse_full_rewrite
+
+                    new_code = parse_full_rewrite(llm_response, _worker_config.language)
+                    if not new_code:
+                        last_error = "No valid code found in response"
+                        logger.warning(f"Generation attempt {gen_attempt + 1}: {last_error}")
+                        if gen_attempt < max_gen_retries:
+                            continue
+                        return SerializableResult(error=last_error, iteration=iteration)
+
+                    child_code = new_code
+                    changes_summary = "Full rewrite"
+
+                # Check code length
+                if len(child_code) > _worker_config.max_code_length:
+                    last_error = f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
+                    logger.warning(f"Generation attempt {gen_attempt + 1}: {last_error}")
+                    if gen_attempt < max_gen_retries:
+                        continue
+                    return SerializableResult(error=last_error, iteration=iteration)
+
+                # Success - break out of generation retry loop
+                break
+
+            # If all generation retries failed
+            if child_code is None:
+                error_msg = last_error if last_error else "Unknown generation error"
                 return SerializableResult(
-                    error=f"No valid diffs found in response", iteration=iteration
+                    error=f"Generation failed after {max_gen_retries + 1} attempt(s): {error_msg}",
+                    iteration=iteration,
                 )
 
-            child_code = apply_diff(parent.code, llm_response)
-            changes_summary = format_diff_summary(diff_blocks)
-        else:
-            from openevolve.utils.code_utils import parse_full_rewrite
+            # Evaluate the child program
+            import uuid
 
-            new_code = parse_full_rewrite(llm_response, _worker_config.language)
-            if not new_code:
-                return SerializableResult(
-                    error=f"No valid code found in response", iteration=iteration
-                )
+            child_id = str(uuid.uuid4())
+            
+            try:
+                child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
+            except Exception as e:
+                logger.warning(f"Evaluation failed: {e}")
+                # Set error metrics and break to retry or exit
+                child_metrics = {"error": 0.0}
+                artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+                # If retries available, continue to retry; otherwise break
+                if eval_retry_attempt < max_eval_error_retries:
+                    eval_error_msg = str(e)
+                    logger.warning(
+                        f"Evaluation attempt {eval_retry_attempt + 1} failed with exception, "
+                        f"retrying generation: {eval_error_msg}"
+                    )
+                    continue  # Retry generation
+                break  # No retries left, exit loop
 
-            child_code = new_code
-            changes_summary = "Full rewrite"
+            # Get artifacts
+            artifacts = _worker_evaluator.get_pending_artifacts(child_id)
 
-        # Check code length
-        if len(child_code) > _worker_config.max_code_length:
+            # Check if we should retry generation based on evaluation error
+            if _should_retry_generation(artifacts, child_metrics):
+                if eval_retry_attempt < max_eval_error_retries:
+                    # Extract error message from artifacts (defensive check for None)
+                    eval_error_msg = ""
+                    if artifacts:
+                        eval_error_msg = artifacts.get('stderr', '')
+                        if not eval_error_msg and 'traceback' in artifacts:
+                            # Extract from traceback last line
+                            tb_lines = [l.strip() for l in artifacts['traceback'].split('\n') if l.strip()]
+                            if tb_lines:
+                                eval_error_msg = tb_lines[-1]
+                    if not eval_error_msg:
+                        eval_error_msg = "Evaluation failed with exception"
+                    
+                    logger.warning(
+                        f"Evaluation attempt {eval_retry_attempt + 1} failed with error, "
+                        f"retrying generation: {eval_error_msg}"
+                    )
+                    continue  # Retry generation with error context
+            
+            # Success or non-retryable error - break out of evaluation retry loop
+            break
+
+        # Verify we have valid code and metrics (should always be true after loop, but defensive check)
+        if child_code is None or child_metrics is None or child_id is None:
+            error_msg = last_error if last_error else "Unknown error"
             return SerializableResult(
-                error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})",
+                error=f"Failed to generate valid code after {max_eval_error_retries + 1} evaluation retry attempt(s): {error_msg}",
                 iteration=iteration,
             )
-
-        # Evaluate the child program
-        import uuid
-
-        child_id = str(uuid.uuid4())
-        child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
-
-        # Get artifacts
-        artifacts = _worker_evaluator.get_pending_artifacts(child_id)
 
         # Create child program
         child_program = Program(
@@ -357,61 +533,199 @@ def _run_multi_child_iteration_worker(
                 num_children=num_children,
             )
 
-            # Generate code modification
-            try:
-                llm_response = asyncio.run(
-                    _worker_llm_ensemble.generate_with_context(
-                        system_message=prompt["system"],
-                        messages=[{"role": "user", "content": prompt["user"]}],
-                    )
-                )
-            except Exception as e:
-                logger.warning(f"Child {child_idx + 1} LLM generation failed: {e}")
+            # Retry loop for evaluation errors (outer loop, per child)
+            max_eval_error_retries = getattr(_worker_config, 'max_evaluation_error_retries', 0)
+            llm_response = None
+            child_code = None
+            changes_summary = None
+            last_error = None
+            eval_error_msg = None
+            child_id = None
+            child_metrics = None
+            artifacts = None
+
+            for eval_retry_attempt in range(max_eval_error_retries + 1):
+                # Retry loop for generation failures (inner loop)
+                max_gen_retries = getattr(_worker_config, 'max_generation_retries', 0)
+                llm_response = None
+                child_code = None
+                changes_summary = None
+                last_error = None
+
+                # Create copy of user message for retry attempts (don't modify original prompt)
+                user_message = prompt["user"]
+                if eval_retry_attempt > 0 and eval_error_msg:
+                    # Add evaluation error retry note
+                    eval_retry_note = f"""
+
+{'='*80}
+EVALUATION ERROR RETRY ATTEMPT {eval_retry_attempt + 1} of {max_eval_error_retries + 1} (Child {child_idx + 1}/{num_children})
+{'='*80}
+
+PREVIOUS EVALUATION FAILED: {eval_error_msg}
+
+IMPORTANT: The previous generation was successful, but evaluation failed with an error.
+Please fix the code to resolve this error. Common issues include:
+- Syntax errors (missing colons, parentheses, etc.)
+- Import errors (missing or incorrect imports)
+- Missing functions or attributes
+- Runtime errors (incorrect code logic)
+
+Please review and fix the code carefully.
+{'='*80}
+
+"""
+                    user_message = prompt["user"] + eval_retry_note
+
+                for gen_attempt in range(max_gen_retries + 1):
+                    # Create copy of user message for retry attempts (don't modify original prompt)
+                    gen_user_message = user_message  # Use outer loop's user_message (may include eval error note)
+                    if gen_attempt > 0:
+                        # Add clear, visible retry note
+                        retry_note = f"""
+
+{'='*80}
+GENERATION RETRY ATTEMPT {gen_attempt + 1} of {max_gen_retries + 1} (Child {child_idx + 1}/{num_children})
+{'='*80}
+
+PREVIOUS ATTEMPT FAILED: {last_error}
+
+IMPORTANT: This is a retry attempt. The previous generation attempt failed due to a formatting or validation error.
+Please ensure your response:
+- Follows the EXACT format required ({'diff format' if _worker_config.diff_based_evolution else 'code block format'})
+- Contains valid, parseable code
+- Does not exceed the maximum code length limit
+- Is complete and well-formed
+
+Please be extra careful with formatting and ensure your response is correct.
+{'='*80}
+
+"""
+                        gen_user_message = user_message + retry_note
+
+                    # Generate code modification
+                    try:
+                        llm_response = asyncio.run(
+                            _worker_llm_ensemble.generate_with_context(
+                                system_message=prompt["system"],
+                                messages=[{"role": "user", "content": gen_user_message}],
+                            )
+                        )
+                    except Exception as e:
+                        last_error = f"LLM generation failed: {str(e)}"
+                        logger.warning(f"Child {child_idx + 1}, generation attempt {gen_attempt + 1}: {last_error}")
+                        if gen_attempt < max_gen_retries:
+                            continue
+                        # All retries exhausted for this child - skip to next child
+                        break
+
+                    if llm_response is None:
+                        last_error = "LLM returned None response"
+                        logger.warning(f"Child {child_idx + 1}, generation attempt {gen_attempt + 1}: {last_error}")
+                        if gen_attempt < max_gen_retries:
+                            continue
+                        # All retries exhausted for this child - skip to next child
+                        break
+
+                    # Parse the response
+                    if _worker_config.diff_based_evolution:
+                        from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+
+                        diff_blocks = extract_diffs(llm_response)
+                        if not diff_blocks:
+                            last_error = "No valid diffs found in response"
+                            logger.warning(f"Child {child_idx + 1}, generation attempt {gen_attempt + 1}: {last_error}")
+                            if gen_attempt < max_gen_retries:
+                                continue
+                            # All retries exhausted for this child - skip to next child
+                            break
+
+                        child_code = apply_diff(parent.code, llm_response)
+                        changes_summary = format_diff_summary(diff_blocks)
+                    else:
+                        from openevolve.utils.code_utils import parse_full_rewrite
+
+                        new_code = parse_full_rewrite(llm_response, _worker_config.language)
+                        if not new_code:
+                            last_error = "No valid code found in response"
+                            logger.warning(f"Child {child_idx + 1}, generation attempt {gen_attempt + 1}: {last_error}")
+                            if gen_attempt < max_gen_retries:
+                                continue
+                            # All retries exhausted for this child - skip to next child
+                            break
+
+                        child_code = new_code
+                        changes_summary = "Full rewrite"
+
+                    # Check code length
+                    if len(child_code) > _worker_config.max_code_length:
+                        last_error = f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
+                        logger.warning(f"Child {child_idx + 1}, generation attempt {gen_attempt + 1}: {last_error}")
+                        if gen_attempt < max_gen_retries:
+                            continue
+                        # All retries exhausted for this child - skip to next child
+                        break
+
+                    # Success - break out of generation retry loop
+                    break
+
+                # If all generation retries failed for this child, skip to next child
+                if child_code is None:
+                    error_msg = last_error if last_error else "Unknown generation error"
+                    logger.warning(f"Child {child_idx + 1}: Generation failed after {max_gen_retries + 1} attempt(s): {error_msg}")
+                    break  # Break out of eval retry loop, then continue to next child
+
+                # Evaluate the child program
+                import uuid as uuid_module
+                child_id = str(uuid_module.uuid4())
+
+                try:
+                    child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
+                except Exception as e:
+                    logger.warning(f"Child {child_idx + 1} evaluation failed: {e}")
+                    # Set error metrics and check if we should retry
+                    child_metrics = {"error": 0.0}
+                    artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+                    # If retries available, continue to retry; otherwise break
+                    if eval_retry_attempt < max_eval_error_retries:
+                        eval_error_msg = str(e)
+                        logger.warning(
+                            f"Child {child_idx + 1}, evaluation attempt {eval_retry_attempt + 1} failed with exception, "
+                            f"retrying generation: {eval_error_msg}"
+                        )
+                        continue  # Retry generation
+                    break  # No retries left, exit loop
+
+                # Handle artifacts
+                artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+
+                # Check if we should retry generation based on evaluation error
+                if _should_retry_generation(artifacts, child_metrics):
+                    if eval_retry_attempt < max_eval_error_retries:
+                        # Extract error message from artifacts (defensive check for None)
+                        eval_error_msg = ""
+                        if artifacts:
+                            eval_error_msg = artifacts.get('stderr', '')
+                            if not eval_error_msg and 'traceback' in artifacts:
+                                # Extract from traceback last line
+                                tb_lines = [l.strip() for l in artifacts['traceback'].split('\n') if l.strip()]
+                                if tb_lines:
+                                    eval_error_msg = tb_lines[-1]
+                        if not eval_error_msg:
+                            eval_error_msg = "Evaluation failed with exception"
+                        
+                        logger.warning(
+                            f"Child {child_idx + 1}, evaluation attempt {eval_retry_attempt + 1} failed with error, "
+                            f"retrying generation: {eval_error_msg}"
+                        )
+                        continue  # Retry generation with error context
+                
+                # Success or non-retryable error - break out of evaluation retry loop
+                break
+
+            # If all retries failed for this child, skip to next child
+            if child_code is None or child_metrics is None or child_id is None:
                 continue
-
-            if llm_response is None:
-                logger.warning(f"Child {child_idx + 1}: LLM returned None")
-                continue
-
-            # Parse the response
-            if _worker_config.diff_based_evolution:
-                from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
-
-                diff_blocks = extract_diffs(llm_response)
-                if not diff_blocks:
-                    logger.warning(f"Child {child_idx + 1}: No valid diffs found")
-                    continue
-
-                child_code = apply_diff(parent.code, llm_response)
-                changes_summary = format_diff_summary(diff_blocks)
-            else:
-                from openevolve.utils.code_utils import parse_full_rewrite
-
-                new_code = parse_full_rewrite(llm_response, _worker_config.language)
-                if not new_code:
-                    logger.warning(f"Child {child_idx + 1}: No valid code found")
-                    continue
-
-                child_code = new_code
-                changes_summary = "Full rewrite"
-
-            # Check code length
-            if len(child_code) > _worker_config.max_code_length:
-                logger.warning(f"Child {child_idx + 1}: Code too long ({len(child_code)} > {_worker_config.max_code_length})")
-                continue
-
-            # Evaluate the child program
-            import uuid as uuid_module
-            child_id = str(uuid_module.uuid4())
-
-            try:
-                child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
-            except Exception as e:
-                logger.warning(f"Child {child_idx + 1} evaluation failed: {e}")
-                continue
-
-            # Handle artifacts
-            artifacts = _worker_evaluator.get_pending_artifacts(child_id)
 
             # Set template_key
             template_key = "full_rewrite_user" if not _worker_config.diff_based_evolution else "diff_user"

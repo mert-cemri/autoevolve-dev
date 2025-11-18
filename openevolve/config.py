@@ -404,6 +404,8 @@ class Config:
     # Evolution settings
     diff_based_evolution: bool = True
     max_code_length: int = 10000
+    max_generation_retries: int = 0  # Number of retries for generation failures (0 = no retries, same as current behavior)
+    max_evaluation_error_retries: int = 0  # Number of retries for generation when evaluation fails with exception (0 = no retries, same as current behavior)
 
     # Early stopping settings
     early_stopping_patience: Optional[int] = None
