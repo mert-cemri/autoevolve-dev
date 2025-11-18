@@ -85,11 +85,14 @@ class MultiChildSerializableResult:
 def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = None) -> None:
     """Initialize worker process with necessary components"""
     import os
+    import logging
     
     # Set environment from parent process
     if parent_env:
         os.environ.update(parent_env)
     
+    # Ensure logging is configured in worker process (inherits from parent but ensure it's set up)
+    # Worker processes inherit logging config, but we ensure logger is available
     global _worker_config
     global _worker_evaluation_file
     global _worker_evaluator
@@ -140,6 +143,17 @@ def _worker_init(config_dict: dict, evaluation_file: str, parent_env: dict = Non
             if k not in ["llm", "prompt", "database", "evaluator", "multi_child"]
         },
     )
+    
+    # Log retry config values to verify they're set correctly
+    # Use both print and logger to ensure visibility (worker processes may not inherit logging handlers)
+    retry_msg = (
+        f"Worker initialized with retry config: "
+        f"max_generation_retries={_worker_config.max_generation_retries}, "
+        f"max_evaluation_error_retries={_worker_config.max_evaluation_error_retries}"
+    )
+    print(f"[WORKER INIT] {retry_msg}")  # Print to ensure visibility
+    logger.info(retry_msg)  # Also log for consistency
+    
     _worker_evaluation_file = evaluation_file
 
     # These will be lazily initialized on first use
@@ -254,6 +268,8 @@ def _run_iteration_worker(
         for eval_retry_attempt in range(max_eval_error_retries + 1):
             # Retry loop for generation failures (inner loop)
             max_gen_retries = getattr(_worker_config, 'max_generation_retries', 0)
+            if eval_retry_attempt == 0:  # Log once per iteration
+                logger.info(f"Single-child generation retry config: max_gen_retries={max_gen_retries} (from config.max_generation_retries={_worker_config.max_generation_retries})")
             llm_response = None
             child_code = None
             changes_summary = None
@@ -547,6 +563,8 @@ def _run_multi_child_iteration_worker(
             for eval_retry_attempt in range(max_eval_error_retries + 1):
                 # Retry loop for generation failures (inner loop)
                 max_gen_retries = getattr(_worker_config, 'max_generation_retries', 0)
+                if eval_retry_attempt == 0:  # Log once per child
+                    logger.info(f"Multi-child generation retry config (child {child_idx + 1}/{num_children}): max_gen_retries={max_gen_retries} (from config.max_generation_retries={_worker_config.max_generation_retries})")
                 llm_response = None
                 child_code = None
                 changes_summary = None
@@ -851,6 +869,8 @@ class ProcessParallelController:
             "random_seed": config.random_seed,
             "diff_based_evolution": config.diff_based_evolution,
             "max_code_length": config.max_code_length,
+            "max_generation_retries": config.max_generation_retries,
+            "max_evaluation_error_retries": config.max_evaluation_error_retries,
             "language": config.language,
             "file_suffix": self.file_suffix,
             "multi_child": asdict(config.multi_child) if config.multi_child else None,

@@ -10,6 +10,8 @@ max_iterations: 100
 checkpoint_interval: 10
 log_level: "INFO"
 random_seed: 42
+max_generation_retries: 2  # Number of retries for generation failures (2 retries = 3 total attempts)
+max_evaluation_error_retries: 2  # Number of retries for generation when evaluation fails (2 retries = 3 total attempts)
 
 llm:
   primary_model: "gpt-5"
