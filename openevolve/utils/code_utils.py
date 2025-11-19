@@ -120,6 +120,34 @@ def parse_full_rewrite(llm_response: str, language: str = "python") -> Optional[
     # Fallback to plain text
     return llm_response
 
+def apply_full_rewrite(original_code: str, new_code: str) -> str | None:
+    """
+    Apply a full rewrite to the original code
+
+    Args:
+        original_code: Original source code
+        new_code: New code to apply
+
+    Returns:
+        Modified code or None if the new code is not valid
+    """
+    original_lines = original_code.split("\n")
+    new_lines = new_code.split("\n")
+
+    original_evolve_block = parse_evolve_blocks(original_code)
+    new_evolve_block = parse_evolve_blocks(new_code)
+
+    if len(original_evolve_block) != 1 or len(new_evolve_block) > 1:
+        return None 
+    
+    original_start_line, original_end_line, _ = original_evolve_block[0]
+    if len(new_evolve_block) == 0:
+        original_lines[original_start_line + 1 : original_end_line] = new_lines
+    else:
+        new_start_line, new_end_line, _ = new_evolve_block[0]
+        original_lines[original_start_line + 1 : original_end_line] = new_lines[new_start_line + 1 : new_end_line]
+
+    return "\n".join(original_lines)
 
 def format_diff_summary(diff_blocks: List[Tuple[str, str]]) -> str:
     """

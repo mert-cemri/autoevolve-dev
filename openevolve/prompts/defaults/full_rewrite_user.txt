@@ -23,5 +23,5 @@ IMPORTANT: Make sure your rewritten program maintains the same inputs and output
 as the original program, but with improved internal implementation.
 
 ```{language}
-# Your rewritten program here
+# Your rewritten code here (only the content between EVOLVE-BLOCK-START and EVOLVE-BLOCK-END)
 ```

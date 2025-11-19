@@ -218,14 +218,18 @@ def _run_iteration_worker(
 
                     changes_summary = format_diff_summary(diff_blocks)
                 else:
-                    from openevolve.utils.code_utils import parse_full_rewrite
+                    from openevolve.utils.code_utils import parse_full_rewrite, apply_full_rewrite
 
                     new_code = parse_full_rewrite(llm_response, _worker_config.language)
                     if not new_code:
                         logger.warning(f"No valid code found for candidate {k_idx+1}/{k_children}")
                         continue
 
-                    child_code = new_code
+                    child_code = apply_full_rewrite(parent.code, new_code)
+                    if child_code is None:
+                        logger.warning(f"Invalid full rewrite applied to parent code for candidate {k_idx+1}/{k_children}")  
+                        continue
+
                     changes_summary = "Full rewrite"
 
                 # Check code length
