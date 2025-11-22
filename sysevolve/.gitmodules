@@ -1,0 +1,15 @@
+[submodule "benchmarks/cant-be-late"]
+	path = benchmarks/cant-be-late
+	url = git@github.com:audreyccheng/cant-be-late.git
+[submodule "openevolve"]
+	path = openevolve
+	url = git@github.com:codelion/openevolve.git
+[submodule "benchmarks/NS3_Benchmark"]
+	path = benchmarks/NS3_Benchmark
+	url = https://github.com/depetrol/NS3_Benchmark
+[submodule "benchmarks/SAT_Benchmark"]
+	path = benchmarks/SAT_Benchmark
+	url = https://github.com/depetrol/SAT_Benchmark
+[submodule "benchmarks/ALE_Benchmark"]
+	path = benchmarks/ALE_Benchmark
+	url = https://github.com/depetrol/ALE_Benchmark.git

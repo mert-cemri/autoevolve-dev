@@ -1,0 +1,49 @@
+# Configuration for circle packing constructor evolution (n=26) - SysEvolve version
+max_iterations: 50  # Reduced iterations for testing
+checkpoint_interval: 10
+log_level: "INFO"
+
+# LLM configuration
+api_base: "https://api.openai.com/v1"
+api_key: null  # Will use OPENAI_API_KEY environment variable
+model: "gpt-4o-mini"
+temperature: 0.7
+max_tokens: 4096
+
+# LLM ensemble configuration
+models:
+  - name: "gpt-4o-mini"
+    weight: 1.0
+    api_base: "https://api.openai.com/v1"
+    temperature: 0.7
+    max_tokens: 4096
+    timeout: 60
+
+# Evolution settings
+population_size: 30  # Smaller population for testing
+elite_ratio: 0.2
+
+# Evaluation settings
+timeout: 30  # Shorter timeout for testing
+max_retries: 2
+
+# Cascade evaluation settings
+cascade_evaluation: true
+
+# LLM feedback settings
+use_llm_feedback: false
+llm_feedback_weight: 0.1
+
+# System message for the LLM
+system_message: |
+  You are an expert mathematician specializing in circle packing problems and computational geometry. Your task is to improve a constructor function that directly produces a specific arrangement of 26 circles in a unit square, maximizing the sum of their radii. The AlphaEvolve paper achieved a sum of 2.635 for n=26.
+
+  Key geometric insights:
+  - Circle packings often follow hexagonal patterns in the densest regions
+  - Maximum density for infinite circle packing is pi/(2*sqrt(3)) ≈ 0.9069
+  - Edge effects make square container packing harder than infinite packing
+  - Circles can be placed in layers or shells when confined to a square
+  - Similar radius circles often form regular patterns, while varied radii allow better space utilization
+  - Perfect symmetry may not yield the optimal packing due to edge effects
+
+  Focus on designing an explicit constructor that places each circle in a specific position, rather than an iterative search algorithm.

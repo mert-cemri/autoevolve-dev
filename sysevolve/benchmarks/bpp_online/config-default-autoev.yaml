@@ -1,0 +1,106 @@
+# Online Bin Packing with Multi-Child Generation
+# Tests Phase 1-3 of multi-child generation:
+# - Multiple diverse children per iteration (3 during exploration, 1 during exploitation)
+# - Hybrid static + LLM approach summarization
+# - Auto-select strategy (keep all ≤3 passing threshold)
+# - Generation and evaluation error retry (2 retries = 3 total attempts each)
+
+max_iterations: 100
+checkpoint_interval: 10
+log_level: "INFO"
+random_seed: 42
+
+# LLM configuration
+llm:
+  primary_model: "gpt-5"
+  primary_model_weight: 1
+  api_base: "https://api.openai.com/v1"
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 32000
+  timeout: 180
+
+# Prompt configuration
+prompt:
+  system_message: |
+    You are an expert in online bin packing.
+    Only change code within EVOLVE-BLOCK-START and EVOLVE-BLOCK-END.
+    Your task is to improve an online bin packing algorithm to minimize the number of bins used to accommodate the items which arrive one by one. Under real-time constraint, each item must be placed into a bin immediately without knowledge of future items. Focus on improving the `select_bin` function and the `update_after_select` function to find an online bin packing algorithm with as low bin usage as possible.
+
+    **TASK:** Improve the `select_bin` function and the `update_after_select` function to find optimal online bin packing algorithms that minimize bin usages.
+
+    **PROBLEM SPECIFICS:**
+    - **Input:** A list of items arriving sequentially, each with a specific size
+    - **Goal:** Find an online bin packing algorithm that minimizes the total number of bins used
+    - **Constraints:** Each item must be placed in a bin immediately upon arrival without knowledge of future items.
+
+    **INSTRUCTIONS:**
+    Focus on evolving the `select_bin` function and the `update_after_select` function to produce the best algorithm possible with the minimal bin usage.
+    - `select_bin` defines how the algorithm selects a bin for the incoming item.
+    - `update_after_select` defines how the algorithm updates the metadata it maintains immediately after the item is added.
+    You have read-only access to these data and no access to any functions:
+    - A bin `b` provides the following **read-only** attributes that you can reference:
+      - `b.id` (int): A unique identifier for the bin.
+      - `b.capacity` (int): A non-negative integer representing the total capacity of the bin.
+      - `b.occupied_space` (int): The total space already filled by items in the bin.
+      - `b.remaining_space` (int): The unused space still available in the bin.
+    - You can also reference the following **read-only** data:
+      - `existing_bins_snapshot` (list): A read-only snapshot list of all bins currently allocated.
+
+    **IMPORTANT:** Return ONLY valid Python code. Do NOT include explanatory text outside of code comments. All reasoning should be in Python comments starting with #.
+  num_top_programs: 3
+  use_template_stochasticity: true
+  include_artifacts: true
+
+# Database configuration with Exploration/Exploitation ratios
+database:
+  population_size: 100
+  archive_size: 20
+  num_islands: 4
+
+  # Parent selection strategy (context-aware prompting based on mode)
+  elite_selection_ratio: 0.10    # For inspiration programs only
+  exploration_ratio: 0.30        # 25% random sampling → "try new approaches" prompt
+  exploitation_ratio: 0.60       # 65% archive/elite → "refine this solution" prompt
+  # Remaining 10% uses weighted sampling → exploration prompt
+
+# Evaluator configuration
+evaluator:
+  timeout: 90
+  cascade_evaluation: false
+  parallel_evaluations: 1
+  use_llm_feedback: false
+
+# Evolution settings
+diff_based_evolution: true
+max_code_length: 60000
+max_generation_retries: 2  # Number of retries for generation failures (2 retries = 3 total attempts)
+max_evaluation_error_retries: 2  # Number of retries for generation when evaluation fails (2 retries = 3 total attempts)
+
+lr_scheduler:
+  scheduler_type: "warmup_cosine"
+  initial_lr: 3
+  min_lr: 2
+  max_lr: 10
+  warmup_iterations: 15
+  cosine_cycles: 1.0
+
+# Multi-Child Generation (NEW - Phase 1-3)
+multi_child:
+  enabled: true
+
+  # Adaptive number of children based on sampling mode
+  num_children_exploitation: 1  # Conservative: refine best solution
+  num_children_exploration: 3   # Diverse: explore 3 orthogonal approaches
+
+  # Selection strategy
+  selection_strategy: "auto"           # Auto-select ≤3, top-k for >3
+  auto_select_threshold: 3             # Keep all if ≤3 children
+  top_k: 2                             # If >3, keep top 2 diverse
+  min_score_threshold: 0.2             # Minimum score to consider
+  min_diversity_threshold: 0.3         # Minimum diversity for top-k
+
+  # Approach summarization (Phase 2)
+  use_approach_summarization: true     # Use hybrid static + LLM analysis
+  code_preview_chars: 10000            # Code chars for LLM summary
+  summarization_max_tokens: 300        # Max tokens for summary

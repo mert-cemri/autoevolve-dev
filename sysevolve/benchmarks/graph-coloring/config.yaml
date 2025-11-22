@@ -1,0 +1,48 @@
+# Configuration for function minimization example
+max_iterations: 50
+checkpoint_interval: 5
+
+# LLM configuration
+llm:
+  # Models for evolution
+  models:
+    - name: "gpt-5-2025-08-07"
+      weight: 0.8
+      reasoning_effort: "medium"
+    - name: "gpt-5-2025-08-07"
+      weight: 0.2
+      reasoning_effort: "low"  # Secondary model with low reasoning
+
+  # Models for LLM feedback (if enabled)
+  evaluator_models:
+    - name: "gpt-5-2025-08-07"
+      weight: 1.0
+      reasoning_effort: "medium"  # Medium reasoning for evaluation tasks
+
+  # API configuration
+  api_base: "https://api.openai.com/v1"
+  temperature: 0.7
+  max_tokens: 16000
+  timeout: 120
+
+# Prompt configuration
+prompt:
+  system_message: "You are an expert programmer specializing in graph algorithms and combinatorial optimization. Your task is to find the most optimal graph coloring algorithm which minimizes the number of unique colors used while ensuring no adjacent vertices share the same color."
+
+# Database configuration
+database:
+  population_size: 50
+  archive_size: 20
+  num_islands: 3
+  elite_selection_ratio: 0.2
+  exploitation_ratio: 0.7
+
+# Evaluator configuration
+evaluator:
+  timeout: 2000
+  cascade_thresholds: [0.8, 0.5]
+  parallel_evaluations: 3
+
+# Evolution settings
+diff_based_evolution: true
+max_code_length: 20000

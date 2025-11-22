@@ -1,0 +1,56 @@
+max_iterations: 100
+checkpoint_interval: 5
+log_level: "INFO"
+
+diff_based_evolution: true
+
+# LLM configuration (nested under llm)
+llm:
+  temperature: 0.7 # ablation: 0.4/1.0
+  models:
+    - name: "gpt-5-mini"
+      weight: 1.0 # set to 0.5 for LLM ensemble
+      api_base: "https://api.openai.com/v1"
+    # - name: "claude-sonnet-4-5"
+    #   weight: 1.0 # set to 0.5 for LLM ensemble
+    #   api_base: "https://api.anthropic.com/v1"
+
+database:
+  num_islands: 3
+  population_size: 30
+  exploration_ratio: 0.3
+
+# Evaluation settings
+evaluator:
+  timeout: 90 # evaluate_stage2 timeout = 80
+  parallel_evaluations: 1 # Avoid conflicts
+  cascade_evaluation: false
+
+
+prompt:
+  system_message: |
+    You are an expert in online bin packing. 
+    Only change code within EVOLVE-BLOCK-START and EVOLVE-BLOCK-END.
+    Your task is to improve an online bin packing algorithm to minimize the number of bins used to accommodate the items which arrive one by one. Under real-time constraint, each item must be placed into a bin immediately without knowledge of future items. Focus on improving the `select_bin` function and the `update_after_select` function to find an online bin packing algorithm with as low bin usage as possible.
+
+    **TASK:** Improve the `select_bin` function and the `update_after_select` function to find optimal online bin packing algorithms that minimize bin usages.
+    
+    **PROBLEM SPECIFICS:**
+    - **Input:** A list of items arriving sequentially, each with a specific size
+    - **Goal:** Find an online bin packing algorithm that minimizes the total number of bins used
+    - **Constraints:** Each item must be placed in a bin immediately upon arrival without knowledge of future items.
+
+    **INSTRUCTIONS:**
+    Focus on evolving the `select_bin` function and the `update_after_select` function to produce the best algorithm possible with the minimal bin usage.
+    - `select_bin` defines how the algorithm selects a bin for the incoming item.
+    - `update_after_select` defines how the algorithm updates the metadata it maintains immediately after the item is added.
+    You have read-only access to these data and no access to any functions:
+    - A bin `b` provides the following **read-only** attributes that you can reference:
+      - `b.id` (int): A unique identifier for the bin.
+      - `b.capacity` (int): A non-negative integer representing the total capacity of the bin.
+      - `b.occupied_space` (int): The total space already filled by items in the bin.
+      - `b.remaining_space` (int): The unused space still available in the bin.
+    - You can also reference the following **read-only** data:
+      - `existing_bins_snapshot` (list): A read-only snapshot list of all bins currently allocated.
+
+    Explain step-by-step the reasoning process for your solution and how this will lead to a better online bin packing algorithm.

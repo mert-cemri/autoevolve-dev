@@ -1,0 +1,38 @@
+2025-10-11 17:09:52,574 - INFO - Logging to benchmarks/mapf/openevolve_output/logs/openevolve_20251011_170952.log
+2025-10-11 17:09:52,586 - INFO - Set random seed to 42 for reproducibility
+2025-10-11 17:09:52,612 - INFO - Initialized OpenAI LLM with model: gpt-5-2025-08-07
+2025-10-11 17:09:52,618 - INFO - Initialized LLM ensemble with models: gpt-5-2025-08-07 (weight: 0.80), gpt-5-2025-08-07 (weight: 0.20)
+2025-10-11 17:09:52,624 - INFO - Initialized prompt sampler
+2025-10-11 17:09:52,625 - INFO - Set custom templates: system=evaluator_system_message, user=None
+2025-10-11 17:09:52,625 - INFO - Initialized program database with 0 programs
+2025-10-11 17:09:52,628 - INFO - Successfully loaded evaluation function from benchmarks/mapf/evaluator.py
+2025-10-11 17:09:52,628 - INFO - Initialized evaluator with benchmarks/mapf/evaluator.py
+2025-10-11 17:09:52,628 - INFO - Initialized OpenEvolve with benchmarks/mapf/initial_program.py
+2025-10-11 17:09:52,628 - INFO - Adding initial program to database
+2025-10-11 17:14:41,787 - INFO - Evaluated program 16993b7a-9013-402c-9826-cc87a094c387 in 289.16s: score=2.5310, time_taken=288.9286, combined_score=2.5310
+2025-10-11 17:14:41,788 - INFO - New MAP-Elites cell occupied in island 0: {'complexity': 5, 'diversity': 0}
+2025-10-11 17:14:41,808 - INFO - Initialized process parallel controller with 3 workers
+2025-10-11 17:14:41,808 - INFO - Worker-to-island mapping: {0: 0, 1: 1, 2: 2}
+2025-10-11 17:14:41,809 - INFO - Started process pool with 3 processes
+2025-10-11 17:14:41,809 - INFO - Using island-based evolution with 3 islands
+2025-10-11 17:14:41,810 - INFO - Island Status:
+2025-10-11 17:14:41,810 - INFO -  * Island 0: 1 programs, best=2.5310, avg=2.5310, diversity=0.00, gen=0 (best: 16993b7a-9013-402c-9826-cc87a094c387)
+2025-10-11 17:14:41,810 - INFO -    Island 1: 0 programs, best=0.0000, avg=0.0000, diversity=0.00, gen=0
+2025-10-11 17:14:41,810 - INFO -    Island 2: 0 programs, best=0.0000, avg=0.0000, diversity=0.00, gen=0
+2025-10-11 17:14:41,810 - INFO - Starting process-based evolution from iteration 1 for 3 iterations (total: 4)
+2025-10-11 17:14:41,820 - INFO - Early stopping disabled
+2025-10-11 17:14:52,020 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 17:14:52,021 - INFO - Graceful shutdown requested...
+2025-10-11 17:14:52,021 - INFO - Shutdown requested, canceling remaining evaluations...
+2025-10-11 17:14:52,021 - INFO - ✅ Evolution completed - Shutdown requested
+2025-10-11 17:14:52,022 - INFO - Evolution stopped due to shutdown request
+2025-10-11 17:14:52,025 - INFO - Stopped process pool
+2025-10-11 17:14:52,026 - INFO - Using tracked best program: 16993b7a-9013-402c-9826-cc87a094c387
+2025-10-11 17:14:52,026 - INFO - Evolution complete. Best program has metrics: score=2.5310, time_taken=288.9286, combined_score=2.5310
+2025-10-11 17:14:52,027 - INFO - Saved best program to benchmarks/mapf/openevolve_output/best/best_program.py with program info to benchmarks/mapf/openevolve_output/best/best_program_info.json
+
+Evolution complete!
+Best program metrics:
+  score: 2.5310
+  time_taken: 288.9286
+  combined_score: 2.5310

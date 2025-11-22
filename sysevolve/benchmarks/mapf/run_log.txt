@@ -1,0 +1,60 @@
+2025-10-11 16:19:56,400 - INFO - Logging to benchmarks/mapf/openevolve_output/logs/openevolve_20251011_161956.log
+2025-10-11 16:19:56,533 - INFO - Set random seed to 42 for reproducibility
+2025-10-11 16:19:56,562 - INFO - Initialized OpenAI LLM with model: gpt-5-2025-08-07
+2025-10-11 16:19:56,566 - INFO - Initialized LLM ensemble with models: gpt-5-2025-08-07 (weight: 0.80), gpt-5-2025-08-07 (weight: 0.20)
+2025-10-11 16:19:56,572 - INFO - Initialized prompt sampler
+2025-10-11 16:19:56,572 - INFO - Set custom templates: system=evaluator_system_message, user=None
+2025-10-11 16:19:56,572 - INFO - Initialized program database with 0 programs
+2025-10-11 16:19:56,573 - INFO - Successfully loaded evaluation function from benchmarks/mapf/evaluator.py
+2025-10-11 16:19:56,573 - INFO - Initialized evaluator with benchmarks/mapf/evaluator.py
+2025-10-11 16:19:56,573 - INFO - Initialized OpenEvolve with benchmarks/mapf/initial_program.py
+2025-10-11 16:19:56,573 - INFO - Adding initial program to database
+2025-10-11 16:20:58,871 - INFO - Evaluated program 9a14ac44-2dfc-403b-8546-49b516da9b21 in 62.30s: score=0.0000, time_taken=62.0785, combined_score=0.0000
+2025-10-11 16:20:58,873 - INFO - New MAP-Elites cell occupied in island 0: {'complexity': 5, 'diversity': 0}
+2025-10-11 16:20:58,873 - INFO - Initialized process parallel controller with 3 workers
+2025-10-11 16:20:58,873 - INFO - Worker-to-island mapping: {0: 0, 1: 1, 2: 2}
+2025-10-11 16:20:58,873 - INFO - Started process pool with 3 processes
+2025-10-11 16:20:58,873 - INFO - Using island-based evolution with 3 islands
+2025-10-11 16:20:58,873 - INFO - Island Status:
+2025-10-11 16:20:58,873 - INFO -  * Island 0: 1 programs, best=0.0000, avg=0.0000, diversity=0.00, gen=0 (best: 9a14ac44-2dfc-403b-8546-49b516da9b21)
+2025-10-11 16:20:58,873 - INFO -    Island 1: 0 programs, best=0.0000, avg=0.0000, diversity=0.00, gen=0
+2025-10-11 16:20:58,873 - INFO -    Island 2: 0 programs, best=0.0000, avg=0.0000, diversity=0.00, gen=0
+2025-10-11 16:20:58,873 - INFO - Starting process-based evolution from iteration 1 for 10 iterations (total: 11)
+2025-10-11 16:20:58,877 - INFO - Early stopping disabled
+2025-10-11 16:20:58,895 - INFO - Initialized LLM ensemble with models: gpt-5-2025-08-07 (weight: 0.80), gpt-5-2025-08-07 (weight: 0.20)
+2025-10-11 16:20:58,895 - INFO - Initialized LLM ensemble with models: gpt-5-2025-08-07 (weight: 0.80), gpt-5-2025-08-07 (weight: 0.20)
+2025-10-11 16:20:58,895 - INFO - Initialized LLM ensemble with models: gpt-5-2025-08-07 (weight: 0.80), gpt-5-2025-08-07 (weight: 0.20)
+2025-10-11 16:20:58,904 - INFO - Set custom templates: system=evaluator_system_message, user=None
+2025-10-11 16:20:58,904 - INFO - Set custom templates: system=evaluator_system_message, user=None
+2025-10-11 16:20:58,904 - INFO - Set custom templates: system=evaluator_system_message, user=None
+2025-10-11 16:20:58,905 - INFO - Successfully loaded evaluation function from benchmarks/mapf/evaluator.py
+2025-10-11 16:20:58,905 - INFO - Successfully loaded evaluation function from benchmarks/mapf/evaluator.py
+2025-10-11 16:20:58,905 - INFO - Successfully loaded evaluation function from benchmarks/mapf/evaluator.py
+2025-10-11 16:20:58,906 - INFO - Initialized evaluator with benchmarks/mapf/evaluator.py
+2025-10-11 16:20:58,906 - INFO - Initialized evaluator with benchmarks/mapf/evaluator.py
+2025-10-11 16:20:58,906 - INFO - Initialized evaluator with benchmarks/mapf/evaluator.py
+2025-10-11 16:20:58,907 - INFO - Sampled model: gpt-5-2025-08-07
+2025-10-11 16:20:58,907 - INFO - Sampled model: gpt-5-2025-08-07
+2025-10-11 16:20:58,907 - INFO - Sampled model: gpt-5-2025-08-07
+2025-10-11 16:21:27,622 - INFO - HTTP Request: POST https://api.openai.com/v1/chat/completions "HTTP/1.1 200 OK"
+2025-10-11 16:21:39,598 - INFO - HTTP Request: POST https://api.openai.com/v1/chat/completions "HTTP/1.1 200 OK"
+2025-10-11 16:22:07,141 - INFO - HTTP Request: POST https://api.openai.com/v1/chat/completions "HTTP/1.1 200 OK"
+2025-10-11 16:24:13,026 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:13,027 - INFO - Graceful shutdown requested...
+2025-10-11 16:24:13,035 - INFO - Shutdown requested, canceling remaining evaluations...
+2025-10-11 16:24:13,040 - INFO - ✅ Evolution completed - Shutdown requested
+2025-10-11 16:24:13,041 - INFO - Evolution stopped due to shutdown request
+2025-10-11 16:24:14,427 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:14,429 - INFO - Graceful shutdown requested...
+2025-10-11 16:24:55,291 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:55,291 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:55,297 - INFO - Graceful shutdown requested...
+2025-10-11 16:24:55,297 - INFO - Graceful shutdown requested...
+2025-10-11 16:24:55,293 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:55,300 - INFO - Graceful shutdown requested...
+2025-10-11 16:24:55,292 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:55,303 - INFO - Graceful shutdown requested...
+2025-10-11 16:24:55,297 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:55,297 - INFO - Received signal 15, initiating graceful shutdown...
+2025-10-11 16:24:55,325 - INFO - Graceful shutdown requested...
+2025-10-11 16:24:55,327 - INFO - Graceful shutdown requested...

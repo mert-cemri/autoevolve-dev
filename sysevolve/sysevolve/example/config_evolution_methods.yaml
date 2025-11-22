@@ -1,0 +1,25 @@
+# Example configuration showing different evolution methods
+
+# Base evolution method (default) - includes elite programs for inspiration
+base_config:
+  evolution_method: "base"
+  max_iterations: 50
+  population_size: 20
+  elite_ratio: 0.2
+  api_key: "${OPENAI_API_KEY}"
+  model: "gpt-4o-mini"
+  temperature: 0.7
+
+# None evolution method - no past programs, only initial program at each iteration
+none_config:
+  evolution_method: "none"
+  max_iterations: 50
+  population_size: 20
+  elite_ratio: 0.2
+  api_key: "${OPENAI_API_KEY}"
+  model: "gpt-4o-mini"
+  temperature: 0.7
+
+# Example of how to use in your own config
+# Just add evolution_method to your existing config:
+# evolution_method: "base"    # or "none"

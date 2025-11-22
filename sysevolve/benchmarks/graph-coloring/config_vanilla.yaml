@@ -1,0 +1,63 @@
+# Graph Coloring - Vanilla OpenEvolve Configuration
+# Baseline configuration without multi-child generation or advanced features
+# Uses same LLMs and resources as multi-child config for fair comparison
+
+max_iterations: 100
+checkpoint_interval: 10
+log_level: "INFO"
+
+# LLM configuration
+llm:
+  # LLM ensemble configuration (evolution models)
+  models:
+    - name: "gpt-5-mini"
+      weight: 0.8
+      api_base: "https://api.openai.com/v1"
+    - name: "gpt-5-nano"
+      weight: 0.2
+      api_base: "https://api.openai.com/v1"
+
+  # API configuration
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 32000
+  timeout: 180
+
+# Prompt configuration
+prompt:
+  system_message: |
+    You are an expert programmer specializing in graph algorithms and combinatorial optimization.
+    Your task is to find the most optimal graph coloring algorithm which minimizes the number of unique colors used while ensuring no adjacent vertices share the same color.
+    Focus on improving the algorithm to achieve the best possible coloring with minimal colors across diverse graph structures including sparse, dense, and structured graphs.
+    Consider advanced techniques like backtracking, constraint propagation, heuristic ordering, and local search methods.
+
+    **IMPORTANT:** Return ONLY valid Python code. Do NOT include explanatory text outside of code comments. All reasoning should be in Python comments starting with #.
+  num_top_programs: 3
+  use_template_stochasticity: true
+  include_artifacts: true
+
+# Database configuration
+database:
+  population_size: 80
+  archive_size: 30
+  num_islands: 4
+  elite_selection_ratio: 0.2
+
+# Evaluator configuration
+evaluator:
+  timeout: 300
+  cascade_evaluation: true
+  cascade_thresholds: [0.5, 0.7]
+  parallel_evaluations: 3
+  use_llm_feedback: false
+
+# Evolution settings
+diff_based_evolution: true
+max_code_length: 60000
+max_generation_retries: 2
+max_evaluation_error_retries: 2
+
+# Artifact handling settings
+enable_artifacts: true
+max_artifact_bytes: 20480  # 20KB in prompt
+artifact_security_filter: true

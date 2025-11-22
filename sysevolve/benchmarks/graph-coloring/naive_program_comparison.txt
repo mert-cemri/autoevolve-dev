@@ -1,0 +1,48 @@
+GRAPH COLORING: EVOLVED PROGRAM vs SOTA FRONTIER
+====================================================================================================
+
+Program: openevolve_output_from_naive/best/best_program.py
+Algorithm: DSATUR with Kempe-chain post-optimization
+
+====================================================================================================
+
+Test Case            Vertices      Edges     SOTA  Evolved      Gap    Time(s) Status    
+----------------------------------------------------------------------------------------------------
+C2000.5                  2000     999836        -       96               26.09 SUCCESS   
+C4000.5                  4000    4000268        -      123               58.42 SUCCESS   
+dsjc1000.1               1000      49629       20       26       +6      10.10 SUCCESS   
+dsjc1000.5               1000     249826       85      116      +31      47.05 SUCCESS   
+dsjc1000.9               1000     449449      222      301      +79      85.60 SUCCESS   
+dsjc250.5                 500      12458       28       16      -12       1.06 SUCCESS   
+dsjc500.1                 500      12458       12       16       +4       1.08 SUCCESS   
+dsjc500.9                 500      62624       48      165     +117       9.85 SUCCESS   
+dsjr500.1c                500     121275       84       89       +5      10.93 SUCCESS   
+dsjr500.5                 500      58862      122      132      +10       4.92 SUCCESS   
+flat1000_50_0            1000     245000       50      114      +64      51.12 SUCCESS   
+flat1000_60_0            1000     245830       60       44      -16       1.26 SUCCESS   
+flat1000_76_0            1000     246708       76      112      +36      48.58 SUCCESS   
+flat300_28_0              300      21695       28       41      +13       1.02 SUCCESS   
+latin_square              900     307350        -      120               36.08 SUCCESS   
+le450.25d                 450      17425       25       29       +4       1.27 SUCCESS   
+le450_25c                 450      17343       25       28       +3       1.26 SUCCESS   
+r1000.1c                 1000     485090       98      103       +5      90.42 SUCCESS   
+r1000.5                  1000     238267      234      248      +14      42.88 SUCCESS   
+r250.5                    250      14849       65       67       +2       0.50 SUCCESS   
+----------------------------------------------------------------------------------------------------
+
+SUMMARY
+----------------------------------------------------------------------------------------------------
+Total test cases:           20
+Successful evaluations:     20
+Success rate:               100.0%
+Average gap from SOTA:      +21.47 colors
+Cases with known SOTA:      17
+Total evaluation time:      529.48s
+
+====================================================================================================
+
+NOTES:
+- SOTA values are chromatic numbers (optimal colorings) from DIMACS benchmarks
+- Gap = Evolved - SOTA (lower is better, 0 means optimal)
+- '-' indicates unknown SOTA value
+- Timeout set to 300 seconds per test case

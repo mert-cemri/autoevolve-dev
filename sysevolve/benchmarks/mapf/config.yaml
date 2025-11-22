@@ -1,0 +1,50 @@
+# Configuration for function minimization example
+max_iterations: 50
+checkpoint_interval: 5
+
+# LLM configuration
+llm:
+  # Models for evolution
+  models:
+    - name: "gpt-5-2025-08-07"
+      weight: 0.8
+      reasoning_effort: "medium"
+    - name: "gpt-5-2025-08-07"
+      weight: 0.2
+      reasoning_effort: "low"  # Secondary model with low reasoning
+
+  # Models for LLM feedback (if enabled)
+  evaluator_models:
+    - name: "gpt-5-2025-08-07"
+      weight: 1.0
+      reasoning_effort: "medium"  # Medium reasoning for evaluation tasks
+
+  # API configuration
+  api_base: "https://api.openai.com/v1"
+  temperature: 0.7
+  max_tokens: 16000
+  timeout: 120
+
+# Prompt configuration
+prompt:
+  system_message: "You are an expert programmer specializing in multi-agent pathfinding (MAPF) algorithms. Your task is to find optimal collision-free paths for multiple agents on a grid, minimizing the sum of individual path costs while ensuring no vertex conflicts (two agents at the same location) or edge conflicts (agents swapping positions).
+
+EVALUATION: Each scenario tests your algorithm with 50 agents within a 60-second timeout. Your score is calculated as (number of problems solved) * (average optimality ratio), where optimality ratio is the ratio of optimal cost to your solution cost. Prioritize algorithms that can reliably solve 50-agent problems with good solution quality."
+
+# Database configuration
+database:
+  population_size: 50
+  archive_size: 20
+  num_islands: 3
+  elite_selection_ratio: 0.2
+  exploitation_ratio: 0.7
+
+# Evaluator configuration
+evaluator:
+  timeout: 200000  # 200 seconds for MAPF problems
+  cascade_evaluation: false
+  parallel_evaluations: 3
+
+# Evolution settings
+diff_based_evolution: true
+max_code_length: 20000

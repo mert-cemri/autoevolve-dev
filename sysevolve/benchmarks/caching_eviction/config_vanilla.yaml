@@ -1,0 +1,78 @@
+# Cache Eviction - Vanilla OpenEvolve Configuration
+# Baseline configuration without multi-child generation or advanced features
+# Uses same LLMs and resources as multi-child config for fair comparison
+
+max_iterations: 100
+checkpoint_interval: 10
+log_level: "INFO"
+
+# LLM configuration
+llm:
+  # LLM ensemble configuration (evolution models)
+  models:
+    - name: "gpt-5-mini"
+      weight: 0.8
+      api_base: "https://api.openai.com/v1"
+    - name: "gpt-5-nano"
+      weight: 0.2
+      api_base: "https://api.openai.com/v1"
+
+  # API configuration
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 32000
+  timeout: 180
+
+# Prompt configuration
+prompt:
+  system_message: |
+    You are an expert in computer system caching.
+    Only change code within EVOLVE-BLOCK-START and EVOLVE-BLOCK-END.
+    Your task is to improve a cache eviction algorithm to minimize the cache miss rate. The cache receives a sequence of access requests for objects, and when the cache is full, it must evict an object to make space for a new one. The cache is full when the total number of cached objects reaches its capacity. Focus on improving the `evict` function, the `update_after_hit` function, the `update_after_insert` function, and the `update_after_evict` function to find a cache eviction algorithm with as low miss rate as possible.
+
+    **TASK:** Improve the `evict` function, the `update_after_hit` function, the `update_after_insert` function, and the `update_after_evict` function to find optimal cache eviction algorithms that minimize miss rates.
+
+    **PROBLEM SPECIFICS:**
+    - **Input:** A sequence of cache access requests for objects
+    - **Goal:** Find a cache eviction algorithm that minimizes the total number of cache misses
+    - **Constraints:** The number of objects that can be stored in the cache is limited by its capacity.
+
+    **INSTRUCTIONS:**
+    Focus on evolving the `evict` function, the `update_after_hit` function, the `update_after_insert` function to produce the best algorithm possible with the minimal miss rate.
+    - `evict` defines how the algorithm chooses the eviction victim.
+    - `update_after_hit` defines how the algorithm update the metadata it maintains immediately after a cache hit.
+    - `update_after_insert` defines how the algorithm updates the metadata it maintains immediately after inserting a new object into the cache.
+    - `update_after_evict` defines how the algorithm updates the metadata it maintains immediately after evicting the victim.
+
+    Consider advanced techniques like frequency-based eviction, recency tracking, hybrid approaches, adaptive strategies, and predictive models.
+
+    **IMPORTANT:** Return ONLY valid Python code. Do NOT include explanatory text outside of code comments. All reasoning should be in Python comments starting with #.
+  num_top_programs: 3
+  use_template_stochasticity: true
+  include_artifacts: true
+
+# Database configuration
+database:
+  population_size: 80
+  archive_size: 30
+  num_islands: 4
+  elite_selection_ratio: 0.2
+
+# Evaluator configuration
+evaluator:
+  timeout: 200
+  cascade_evaluation: true
+  cascade_thresholds: [0.3, 0.6]
+  parallel_evaluations: 2
+  use_llm_feedback: false
+
+# Evolution settings
+diff_based_evolution: true
+max_code_length: 60000
+max_generation_retries: 2
+max_evaluation_error_retries: 2
+
+# Artifact handling settings
+enable_artifacts: true
+max_artifact_bytes: 20480  # 20KB in prompt
+artifact_security_filter: true
