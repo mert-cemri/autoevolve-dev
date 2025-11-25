@@ -2,11 +2,12 @@
 
 # === EDIT THESE ===
 # TASK="circle_packing"
+TASK="prism"
 # TASK="algotune/eigenvectors_complex"
 # TASK="algotune/fft_convolution"
 # TASK="signal_processing"  
-CONFIG="config.yaml"
-OUTPUT="vanilla_openai_1_uniform"
+CONFIG="config_ablation_mode_aware_prompts.yaml"
+OUTPUT="ablation_mode_aware_prompts_gpt5_1_uniform"
 
 # === RUN ===
 BASE="$(cd "$(dirname "$0")" && pwd)"

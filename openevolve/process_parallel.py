@@ -166,7 +166,7 @@ def _run_iteration_worker(
         # Best programs only (for previous attempts section, focused on top performers)
         best_programs_only = island_programs[: _worker_config.prompt.num_top_programs]
 
-        # Build prompt
+        # Build prompt (with sampling mode for mode-aware prompts)
         prompt = _worker_prompt_sampler.build_prompt(
             current_program=parent.code,
             parent_program=parent.code,
@@ -179,6 +179,7 @@ def _run_iteration_worker(
             diff_based_evolution=_worker_config.diff_based_evolution,
             program_artifacts=parent_artifacts,
             feature_dimensions=db_snapshot.get("feature_dimensions", []),
+            sampling_mode=db_snapshot.get("sampling_mode"),
         )
 
         iteration_start = time.time()
@@ -700,7 +701,7 @@ class ProcessParallelController:
 
             # Use thread-safe sampling that doesn't modify shared state
             # This fixes the race condition from GitHub issue #246
-            parent, inspirations = self.database.sample_from_island(
+            parent, inspirations, sampling_mode = self.database.sample_from_island(
                 island_id=target_island,
                 num_inspirations=self.config.prompt.num_top_programs
             )
@@ -708,6 +709,7 @@ class ProcessParallelController:
             # Create database snapshot
             db_snapshot = self._create_database_snapshot()
             db_snapshot["sampling_island"] = target_island  # Mark which island this is for
+            db_snapshot["sampling_mode"] = sampling_mode  # Track exploration vs exploitation for prompts
 
             # Submit to process pool
             future = self.executor.submit(

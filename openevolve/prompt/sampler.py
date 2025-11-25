@@ -62,6 +62,7 @@ class PromptSampler:
         template_key: Optional[str] = None,
         program_artifacts: Optional[Dict[str, Union[str, bytes]]] = None,
         feature_dimensions: Optional[List[str]] = None,
+        sampling_mode: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -79,6 +80,7 @@ class PromptSampler:
             diff_based_evolution: Whether to use diff-based evolution (True) or full rewrites (False)
             template_key: Optional override for template key
             program_artifacts: Optional artifacts from program evaluation
+            sampling_mode: Sampling mode ("exploration", "exploitation", or "weighted") for mode-aware prompts
             **kwargs: Additional keys to replace in the user prompt
 
         Returns:
@@ -125,6 +127,9 @@ class PromptSampler:
         if self.config.include_artifacts and program_artifacts:
             artifacts_section = self._render_artifacts(program_artifacts)
 
+        # Format selection context based on sampling mode (mode-aware prompts)
+        selection_context = self._get_selection_context(sampling_mode, program_metrics)
+
         # Apply stochastic template variations if enabled
         if self.config.use_template_stochasticity:
             user_template = self._apply_template_variations(user_template)
@@ -145,8 +150,14 @@ class PromptSampler:
             current_program=current_program,
             language=language,
             artifacts=artifacts_section,
+            selection_context=selection_context,
             **kwargs,
         )
+        
+        # Append selection context to user message if present
+        # (This ensures it's included even if template doesn't have {selection_context} placeholder)
+        if selection_context:
+            user_message = user_message + "\n\n" + selection_context
 
         return {
             "system": system_message,
@@ -166,6 +177,61 @@ class PromptSampler:
             else:
                 formatted_parts.append(f"- {name}: {value}")
         return "\n".join(formatted_parts)
+
+    def _get_selection_context(self, sampling_mode: Optional[str], metrics: Dict[str, float]) -> str:
+        """
+        Generate context-aware guidance based on parent selection mode.
+        
+        This provides different prompting strategies for exploration vs exploitation:
+        - Exploitation: Focus on refining and improving the existing approach
+        - Exploration: Encourage trying fundamentally different approaches
+        
+        Args:
+            sampling_mode: The sampling mode ("exploration", "exploitation", or "weighted")
+            metrics: The parent program's metrics
+            
+        Returns:
+            String with mode-specific guidance to append to the prompt
+        """
+        if not sampling_mode:
+            return ""
+
+        metrics_text = self._format_metrics(metrics)
+
+        if sampling_mode == "exploitation":
+            return f"""## PARENT SELECTION CONTEXT
+This parent was selected from the archive of top-performing programs. It has demonstrated strong performance, but there is likely still room for significant improvement.
+
+### OPTIMIZATION GUIDANCE
+- This solution works well, but don't assume it's optimal - meaningful improvements are still possible
+- You may refine the existing approach OR introduce better algorithms if you identify a clear opportunity
+- Consider: algorithmic improvements, better data structures, more efficient libraries, parallelization
+- Optimizations like vectorization, caching, and numerical stability improvements are valuable
+- If you see a fundamentally better approach, pursue it - but ensure correctness is maintained
+- Think critically: what assumptions does this solution make? Can they be relaxed or improved?
+
+### PARENT METRICS
+{metrics_text}
+
+Your goal: Improve upon this solution - whether through refinement or strategic redesign.
+"""
+        else:  # exploration or weighted
+            return f"""## PARENT SELECTION CONTEXT
+This parent was selected through diversity-driven sampling to explore different
+regions of the solution space. It may or may not represent optimal performance.
+
+### EXPLORATION GUIDANCE
+- Consider alternative algorithmic approaches or techniques
+- Experiment with different methods, or approaches
+- Don't be constrained by the parent's approach - it's a starting point, not a template
+- Look for opportunities to try fundamentally different algorithms or novel techniques
+- Balance creativity with correctness - new ideas should still produce valid solutions
+
+### PARENT METRICS
+{metrics_text}
+
+Your goal: Discover new approaches that might outperform current solutions.
+"""
 
     def _identify_improvement_areas(
         self,

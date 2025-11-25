@@ -384,7 +384,7 @@ class ProgramDatabase:
 
     def sample_from_island(
         self, island_id: int, num_inspirations: Optional[int] = None
-    ) -> Tuple[Program, List[Program]]:
+    ) -> Tuple[Program, List[Program], str]:
         """
         Sample a program and inspirations from a specific island without modifying current_island
 
@@ -399,7 +399,7 @@ class ProgramDatabase:
             num_inspirations: Number of inspiration programs to sample (defaults to 5)
 
         Returns:
-            Tuple of (parent_program, inspiration_programs)
+            Tuple of (parent_program, inspiration_programs, sampling_mode)
         """
         # Ensure valid island ID
         island_id = island_id % len(self.islands)
@@ -410,7 +410,8 @@ class ProgramDatabase:
         if not island_programs:
             # Island is empty, fall back to sampling from all programs
             logger.debug(f"Island {island_id} is empty, sampling from all programs")
-            return self.sample(num_inspirations)
+            parent, inspirations = self.sample(num_inspirations)
+            return parent, inspirations, "exploration"  # Default to exploration for empty islands
 
         # Use exploration_ratio and exploitation_ratio to decide sampling strategy
         # This matches the logic in _sample_parent() for consistent behavior
@@ -452,7 +453,7 @@ class ProgramDatabase:
             f"Sampled parent {parent.id} and {len(inspirations)} inspirations from island {island_id} "
             f"(mode: {sampling_mode}, rand_val: {rand_val:.3f})"
         )
-        return parent, inspirations
+        return parent, inspirations, sampling_mode
 
     def get_best_program(self, metric: Optional[str] = None) -> Optional[Program]:
         """
