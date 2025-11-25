@@ -10,7 +10,6 @@
 # bash run_gemini_experiments.sh algotune/polynomial_real autoev 42
 # bash run_gemini_experiments.sh algotune/psd_cone_projection autoev 42
 
-# export GEMINI_API_KEY="AIzaSyBQCrWwM6CxALzzHmVsjKOK0MlE12Yir3Y";conda activate autoevolve; cd finalauto/autoevolve 
 set -e
 
 EXAMPLE=$1
