@@ -192,6 +192,20 @@ class ProgramDatabase:
         self.novelty_llm = config.novelty_llm
         self.embedding_client = EmbeddingClient(config.embedding_model) if config.embedding_model else None
         self.similarity_threshold = config.similarity_threshold
+
+        # Adaptive search state
+        # When enabled, dynamically adjusts exploration ratio based on recent improvement rate
+        self.use_adaptive_search = getattr(config, "use_adaptive_search", False)
+        self.adaptive_window_size = getattr(config, "adaptive_window_size", 20)
+        self.adaptive_min_exploration = getattr(config, "adaptive_min_exploration", 0.1)
+        self.adaptive_max_exploration = getattr(config, "adaptive_max_exploration", 0.7)
+        self.recent_improvements: List[float] = []  # Track improvement (1.0) or no improvement (0.0)
+        
+        if self.use_adaptive_search:
+            logger.info(
+                f"Adaptive search enabled: window={self.adaptive_window_size}, "
+                f"exploration range=[{self.adaptive_min_exploration}, {self.adaptive_max_exploration}]"
+            )
             
 
     def add(
@@ -335,8 +349,19 @@ class ProgramDatabase:
         # This ensures newly added programs aren't immediately removed
         self._enforce_population_limit(exclude_program_id=program.id)
 
+        # Track best fitness before updating (for adaptive search)
+        prev_best_fitness = None
+        if self.use_adaptive_search and self.best_program_id and self.best_program_id in self.programs:
+            prev_best_fitness = get_fitness_score(
+                self.programs[self.best_program_id].metrics, self.config.feature_dimensions
+            )
+
         # Update the absolute best program tracking (after population enforcement)
         self._update_best_program(program)
+
+        # Track improvement for adaptive search
+        if self.use_adaptive_search:
+            self._track_improvement(program, prev_best_fitness)
 
         # Update island-specific best program tracking
         self._update_island_best_program(program, island_idx)
@@ -412,15 +437,29 @@ class ProgramDatabase:
             logger.debug(f"Island {island_id} is empty, sampling from all programs")
             return self.sample(num_inspirations)
 
+        # Get exploration ratio (adaptive or static)
+        if self.use_adaptive_search and len(self.recent_improvements) > 0:
+            exploration_ratio = self._get_adaptive_exploration_ratio()
+
+            # Calculate exploitation ratio to maintain the configured random ratio
+            random_ratio = 1.0 - self.config.exploration_ratio - self.config.exploitation_ratio
+            random_ratio = max(0.0, random_ratio)  # Ensure non-negative
+            exploitation_ratio = 1.0 - exploration_ratio - random_ratio
+            exploitation_ratio = max(0.0, exploitation_ratio)  # Ensure non-negative
+        else:
+            # Use static ratios from config
+            exploration_ratio = self.config.exploration_ratio
+            exploitation_ratio = self.config.exploitation_ratio
+
         # Use exploration_ratio and exploitation_ratio to decide sampling strategy
         # This matches the logic in _sample_parent() for consistent behavior
         rand_val = random.random()
 
-        if rand_val < self.config.exploration_ratio:
+        if rand_val < exploration_ratio:
             # EXPLORATION: Sample randomly from island (diverse sampling)
             parent = self._sample_from_island_random(island_id)
             sampling_mode = "exploration"
-        elif rand_val < self.config.exploration_ratio + self.config.exploitation_ratio:
+        elif rand_val < exploration_ratio + exploitation_ratio:
             # EXPLOITATION: Sample from archive (elite programs)
             parent = self._sample_from_archive_for_island(island_id)
             sampling_mode = "exploitation"
@@ -1229,6 +1268,64 @@ class ProgramDatabase:
                     f"Island {island_idx}: New best program {program.id} replaces {old_id}"
                 )
 
+    def _track_improvement(self, program: Program, prev_best_fitness: Optional[float]) -> None:
+        """
+        Track whether adding a program resulted in improvement (for adaptive search)
+
+        Args:
+            program: The newly added program
+            prev_best_fitness: The best fitness score before adding this program
+        """
+        # Calculate the new program's fitness
+        new_fitness = get_fitness_score(program.metrics, self.config.feature_dimensions)
+
+        # Determine if this was an improvement
+        # An improvement is when the new program becomes the best (or first program)
+        is_improvement = 0.0
+        if prev_best_fitness is None:
+            # First program, count as improvement
+            is_improvement = 1.0
+        elif self.best_program_id == program.id:
+            # This program became the new best, it's an improvement
+            is_improvement = 1.0
+
+        # Add to recent improvements
+        self.recent_improvements.append(is_improvement)
+
+        # Keep only the last window_size improvements
+        if len(self.recent_improvements) > self.adaptive_window_size:
+            self.recent_improvements = self.recent_improvements[-self.adaptive_window_size:]
+
+        # Log occasionally for visibility
+        if len(self.recent_improvements) % 10 == 0:
+            improvement_rate = sum(self.recent_improvements) / len(self.recent_improvements)
+            logger.debug(
+                f"Adaptive search: window size={len(self.recent_improvements)}, "
+                f"improvement_rate={improvement_rate:.3f}"
+            )
+
+    def _get_adaptive_exploration_ratio(self) -> float:
+        """
+        Calculate the adaptive exploration ratio based on recent improvement rate
+
+        Returns:
+            Current exploration ratio (between adaptive_min_exploration and adaptive_max_exploration)
+        """
+        if not self.use_adaptive_search or len(self.recent_improvements) == 0:
+            return self.config.exploration_ratio
+
+        # Calculate improvement rate over the window
+        improvement_rate = sum(self.recent_improvements) / len(self.recent_improvements)
+
+        # Adaptive formula: more improvements → less exploration (exploit the gains)
+        # fewer improvements → more exploration (search for new directions)
+        exploration_ratio = (
+            self.adaptive_max_exploration -
+            (self.adaptive_max_exploration - self.adaptive_min_exploration) * improvement_rate
+        )
+
+        return exploration_ratio
+
     def _sample_parent(self) -> Program:
         """
         Sample a parent program from the current island for the next evolution step
@@ -1236,13 +1333,35 @@ class ProgramDatabase:
         Returns:
             Parent program from current island
         """
+        # Get exploration ratio (adaptive or static)
+        if self.use_adaptive_search and len(self.recent_improvements) > 0:
+            exploration_ratio = self._get_adaptive_exploration_ratio()
+
+            # Calculate exploitation ratio to maintain the configured random ratio
+            random_ratio = 1.0 - self.config.exploration_ratio - self.config.exploitation_ratio
+            random_ratio = max(0.0, random_ratio)  # Ensure non-negative
+            exploitation_ratio = 1.0 - exploration_ratio - random_ratio
+            exploitation_ratio = max(0.0, exploitation_ratio)  # Ensure non-negative
+
+            # Log occasionally for visibility
+            if random.random() < 0.05:  # 5% of samples
+                improvement_rate = sum(self.recent_improvements) / len(self.recent_improvements)
+                logger.info(
+                    f"Adaptive search: improvement_rate={improvement_rate:.2f}, "
+                    f"exploration={exploration_ratio:.2f}, exploitation={exploitation_ratio:.2f}"
+                )
+        else:
+            # Use static ratios from config
+            exploration_ratio = self.config.exploration_ratio
+            exploitation_ratio = self.config.exploitation_ratio
+
         # Use exploration_ratio and exploitation_ratio to decide sampling strategy
         rand_val = random.random()
 
-        if rand_val < self.config.exploration_ratio:
+        if rand_val < exploration_ratio:
             # EXPLORATION: Sample from current island (diverse sampling)
             return self._sample_exploration_parent()
-        elif rand_val < self.config.exploration_ratio + self.config.exploitation_ratio:
+        elif rand_val < exploration_ratio + exploitation_ratio:
             # EXPLOITATION: Sample from archive (elite programs)
             return self._sample_exploitation_parent()
         else:

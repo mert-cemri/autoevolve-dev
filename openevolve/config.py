@@ -256,6 +256,13 @@ class DatabaseConfig:
     exploitation_ratio: float = 0.7
     diversity_metric: str = "edit_distance"  # Options: "edit_distance", "feature_based"
 
+    # Adaptive search parameters
+    # When enabled, exploration_ratio is dynamically adjusted based on recent improvement rate
+    use_adaptive_search: bool = False
+    adaptive_window_size: int = 20  # Look at last N iterations for stability
+    adaptive_min_exploration: float = 0.1  # Minimum exploration ratio
+    adaptive_max_exploration: float = 0.7  # Maximum exploration ratio
+
     # Feature map dimensions for MAP-Elites
     # Default to complexity and diversity for better exploration
     # CRITICAL: For custom dimensions, evaluators must return RAW VALUES, not bin indices
