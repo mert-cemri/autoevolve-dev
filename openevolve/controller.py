@@ -228,7 +228,19 @@ class OpenEvolve:
         """Generate N variations of initial program for island seeding"""
         seeds = [initial_program]  # Island 0 gets original
 
-        prompt_template = "Rewrite this code with a different approach while keeping the same functionality:\n\n{code}\n\nProvide only the code."
+        # prompt_template = "Rewrite this code with a different approach while keeping the same functionality:\n\n{code}\n\nProvide only the code."
+
+        prompt_template = """Rewrite the code inside the `# EVOLVE-BLOCK-START` / `# EVOLVE-BLOCK-END` markers using a different approach, but:
+
+1. Keep all code **outside these markers exactly as-is**.
+2. Preserve the markers themselves.
+3. Only modify the code inside the block (the part between # EVOLVE-BLOCK-START and # EVOLVE-BLOCK-END markers).
+4. Maintain the same functionality, but you may have diverse or creative refactoring inside that block.
+
+Code:
+{code}
+
+Provide the complete code including everything outside the block."""
 
         for i in range(1, num_islands):
             variation_code = await self.llm_ensemble.generate(
