@@ -224,6 +224,41 @@ class OpenEvolve:
         with open(self.initial_program_path, "r") as f:
             return f.read()
 
+    async def _generate_island_seeds(self, initial_program: Program, num_islands: int, start_iteration: int) -> List[Program]:
+        """Generate N variations of initial program for island seeding"""
+        seeds = [initial_program]  # Island 0 gets original
+
+        prompt_template = "Rewrite this code with a different approach while keeping the same functionality:\n\n{code}\n\nProvide only the code."
+
+        for i in range(1, num_islands):
+            variation_code = await self.llm_ensemble.generate(
+                prompt=prompt_template.format(code=initial_program.code),
+                temperature=0.9
+            )
+
+            # Clean markdown fences from start/end only
+            if "```" in variation_code:
+                lines = variation_code.split("\n")
+                if lines and lines[0].strip().startswith("```"):
+                    lines = lines[1:]
+                if lines and lines[-1].strip().startswith("```"):
+                    lines = lines[:-1]
+                variation_code = "\n".join(lines)
+
+            variation_code = variation_code.strip()
+            variation_id = str(uuid.uuid4())
+            metrics = await self.evaluator.evaluate_program(variation_code, variation_id)
+
+            seeds.append(Program(
+                id=variation_id,
+                code=variation_code,
+                language=self.config.language,
+                metrics=metrics,
+                iteration_found=start_iteration
+            ))
+
+        return seeds
+
     async def run(
         self,
         iterations: Optional[int] = None,
@@ -265,7 +300,7 @@ class OpenEvolve:
             logger.info("Adding initial program to database")
             initial_program_id = str(uuid.uuid4())
 
-            # Evaluate the initial program
+            # Evaluate initial program
             initial_metrics = await self.evaluator.evaluate_program(
                 self.initial_program_code, initial_program_id
             )
@@ -278,23 +313,27 @@ class OpenEvolve:
                 iteration_found=start_iteration,
             )
 
-            self.database.add(initial_program)
+            # Generate and distribute seed programs across islands
+            num_islands = self.config.database.num_islands
+            logger.info(f"Generating {num_islands} seed programs for islands")
+
+            seed_programs = await self._generate_island_seeds(initial_program, num_islands, start_iteration)
+
+            for island_idx, seed in enumerate(seed_programs):
+                self.database.add(seed, target_island=island_idx)
+
+            logger.info(f"Distributed {len(seed_programs)} seed programs across {num_islands} islands")
 
             # Check if combined_score is present in the metrics
             if "combined_score" not in initial_metrics:
-                # Calculate average of numeric metrics
                 numeric_metrics = [
-                    v
-                    for v in initial_metrics.values()
+                    v for v in initial_metrics.values()
                     if isinstance(v, (int, float)) and not isinstance(v, bool)
                 ]
                 if numeric_metrics:
                     avg_score = sum(numeric_metrics) / len(numeric_metrics)
                     logger.warning(
-                        f"⚠️  No 'combined_score' metric found in evaluation results. "
-                        f"Using average of all numeric metrics ({avg_score:.4f}) for evolution guidance. "
-                        f"For better evolution results, please modify your evaluator to return a 'combined_score' "
-                        f"metric that properly weights different aspects of program performance."
+                        f"⚠️  No 'combined_score' metric found. Using average ({avg_score:.4f})."
                     )
         else:
             logger.info(
