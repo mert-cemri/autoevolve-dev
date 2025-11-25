@@ -256,6 +256,12 @@ class DatabaseConfig:
     exploitation_ratio: float = 0.7
     diversity_metric: str = "edit_distance"  # Options: "edit_distance", "feature_based"
 
+    # Adaptive search parameters
+    use_adaptive_search: bool = False
+    adaptive_window_size: int = 10
+    adaptive_min_exploration: float = 0.1
+    adaptive_max_exploration: float = 0.7
+
     # Feature map dimensions for MAP-Elites
     # Default to complexity and diversity for better exploration
     # CRITICAL: For custom dimensions, evaluators must return RAW VALUES, not bin indices
@@ -433,12 +439,43 @@ class Config:
         # Update nested configs
         if "llm" in config_dict:
             llm_dict = config_dict["llm"]
+
+            # Helper function to process environment variables in model configs
+            def process_env_vars_in_model(model_dict):
+                """Process environment variables in model configuration."""
+                if "api_key" in model_dict:
+                    api_key = str(model_dict["api_key"]).strip()
+                    if api_key.startswith("${") and api_key.endswith("}"):
+                        env_var_name = api_key[2:-1]
+                        api_key_env = os.environ.get(env_var_name)
+                        if api_key_env is not None:
+                            model_dict["api_key"] = api_key_env
+                return model_dict
+
             if "models" in llm_dict:
-                llm_dict["models"] = [LLMModelConfig(**m) for m in llm_dict["models"]]
+                # Process environment variables for each model before creating LLMModelConfig
+                processed_models = []
+                for m in llm_dict["models"]:
+                    processed_model = process_env_vars_in_model(dict(m))
+                    processed_models.append(LLMModelConfig(**processed_model))
+                llm_dict["models"] = processed_models
+
             if "evaluator_models" in llm_dict:
-                llm_dict["evaluator_models"] = [
-                    LLMModelConfig(**m) for m in llm_dict["evaluator_models"]
-                ]
+                # Process environment variables for each evaluator model
+                processed_eval_models = []
+                for m in llm_dict["evaluator_models"]:
+                    processed_model = process_env_vars_in_model(dict(m))
+                    processed_eval_models.append(LLMModelConfig(**processed_model))
+                llm_dict["evaluator_models"] = processed_eval_models
+
+            # Also handle top-level api_key for backward compatibility
+            api_key = llm_dict.get("api_key", "").strip()
+            if api_key.startswith("${") and api_key.endswith("}"):
+                env_var_name = api_key[2:-1]
+                api_key_env = os.environ.get(env_var_name)
+                if api_key_env is not None:
+                    llm_dict["api_key"] = api_key_env
+
             config.llm = LLMConfig(**llm_dict)
         if "prompt" in config_dict:
             config.prompt = PromptConfig(**config_dict["prompt"])

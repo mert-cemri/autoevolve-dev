@@ -392,7 +392,7 @@ Ask yourself: "What's the most different way to solve this that we haven't tried
 
         # Format previous attempts (most recent first)
         previous_attempts_str = ""
-        selected_previous = previous_programs[-min(3, len(previous_programs)) :]
+        selected_previous = previous_programs[-min(10, len(previous_programs)) :]
 
         for i, program in enumerate(reversed(selected_previous)):
             attempt_number = len(previous_programs) - i

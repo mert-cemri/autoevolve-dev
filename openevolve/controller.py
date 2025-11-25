@@ -256,16 +256,15 @@ Provide the complete code including everything outside the block."""
                 temperature=0.9
             )
 
-            # Clean markdown fences from start/end only
-            if "```" in variation_code:
-                lines = variation_code.split("\n")
-                if lines and lines[0].strip().startswith("```"):
-                    lines = lines[1:]
-                if lines and lines[-1].strip().startswith("```"):
-                    lines = lines[:-1]
-                variation_code = "\n".join(lines)
+            # Use robust code extraction to handle explanatory text
+            from openevolve.utils.code_utils import parse_full_rewrite
 
-            variation_code = variation_code.strip()
+            parsed_code = parse_full_rewrite(variation_code, self.config.language)
+            if not parsed_code:
+                logger.warning(f"Island seed {i}: No valid code extracted, using original program")
+                variation_code = initial_program.code
+            else:
+                variation_code = parsed_code
             variation_id = str(uuid.uuid4())
             metrics = await self.evaluator.evaluate_program(variation_code, variation_id)
 

@@ -40,7 +40,7 @@ except ImportError:
     HAS_OPENAI = False
 
 # Constants
-SCORE_FIELDS = ["overall_score", "composite_score", "combined_score", "score", 
+SCORE_FIELDS = ["speedup_score", "overall_score", "composite_score", "combined_score", "score", 
                 "correctness_score", "performance_score"]
 SIGNIFICANT_CHANGE_THRESHOLD = 0.01
 MAJOR_CHANGE_THRESHOLD_PCT = 0.03
@@ -2080,6 +2080,38 @@ def plot_data(best_scores, all_programs, program_scores, output_path=None, outpu
                 print(f"\n  Total sky blue lineage arrows drawn: {lineage_arrows_drawn}")
                 print("="*60 + "\n")
     
+    # NEW: Plot full lineage for ALL programs (faint gray lines)
+    # This connects every single program to its parent if the parent is on the plot
+    if unique_prog_data:
+        print("\n" + "="*60)
+        print("PLOTTING ALL LINEAGES (Background Web)")
+        print("="*60)
+        all_arrows_count = 0
+        for prog_id, (child_iter, child_score, parent_id, _) in unique_prog_data.items():
+            if parent_id and parent_id in unique_prog_data:
+                parent_iter, parent_score, _, _ = unique_prog_data[parent_id]
+                
+                # Skip if same exact point or invalid coords
+                if (child_iter == parent_iter and child_score == parent_score) or \
+                   child_iter is None or child_score is None or \
+                   parent_iter is None or parent_score is None:
+                    continue
+                
+                arrow = FancyArrowPatch(
+                    (parent_iter, parent_score),
+                    (child_iter, child_score),
+                    arrowstyle='->',
+                    mutation_scale=8,
+                    color='gray',
+                    alpha=0.1,  # Very faint to avoid clutter
+                    linewidth=0.5,
+                    zorder=1  # Behind everything
+                )
+                ax.add_patch(arrow)
+                all_arrows_count += 1
+        print(f"  Drawn {all_arrows_count} background lineage connections")
+        print("="*60 + "\n")
+
     # Plot improved programs with different markers
     if improved_exploitation:
         iterations, scores = zip(*improved_exploitation)
@@ -2449,7 +2481,7 @@ def print_stats(best_scores, all_programs, program_scores):
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
-        description="Analyze and plot score evolution from openevolve_output_multi_child_v2 checkpoints",
+        description="Analyze and plot score evolution from checkpoints",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -2484,7 +2516,10 @@ Examples:
         print(f"Error: {root_dir} does not exist")
         return
     
-    if root_dir.name == "openevolve_output_multi_child_v2":
+    if "openevolve_output" in root_dir.name:
+        output_dirs = [root_dir]
+    # check if the root_dir is a openevolve_output_multi_child_v2 directory
+    elif root_dir.name == "openevolve_output_multi_child_v2":
         output_dirs = [root_dir]
     else:
         output_dirs = sorted(root_dir.rglob("openevolve_output_multi_child_v2"))

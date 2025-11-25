@@ -1,0 +1,62 @@
+max_iterations: 100
+checkpoint_interval: 10
+log_level: INFO
+random_seed: 42
+llm:
+  primary_model: gemini-3-pro-preview
+  api_base: https://generativelanguage.googleapis.com/v1beta/openai/
+  api_key: ${GEMINI_API_KEY}
+  primary_model_weight: 1.0
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 32000
+  timeout: 600
+database:
+  population_size: 100
+  archive_size: 20
+  num_islands: 5
+  migration_interval: 5
+  migration_rate: 0.1
+  elite_selection_ratio: 0.1
+  exploration_ratio: 0.3
+  exploitation_ratio: 0.7
+  feature_bins: 10
+prompt:
+  num_top_programs: 3
+  num_diverse_programs: 2
+  use_template_stochasticity: true
+  system_message: "SETTING:\nYou're an autonomous programmer tasked with solving a specific problem. You are to use the commands\
+    \ defined below to accomplish this task. Every message you send incurs a cost\u2014you will be informed of your usage\
+    \ and remaining budget by the system.\nYou will be evaluated based on the best-performing piece of code you produce, even\
+    \ if the final code doesn't work or compile (as long as it worked at some point and achieved a score, you will be eligible).\n\
+    Apart from the default Python packages, you have access to the following additional packages:\n - cryptography\n - cvxpy\n\
+    \ - cython\n - dace\n - dask\n - diffrax\n - ecos\n - faiss-cpu\n - hdbscan\n - highspy\n - jax\n - networkx\n - numba\n\
+    \ - numpy\n - ortools\n - pandas\n - pot\n - psutil\n - pulp\n - pyomo\n - python-sat\n - pythran\n - scikit-learn\n -\
+    \ scipy\n - sympy\n - torch\nYour primary objective is to optimize the `solve` function to run as as fast as possible,\
+    \ while returning the optimal solution.\nYou will receive better scores the quicker your solution runs, and you will be\
+    \ penalized for exceeding the time limit or returning non-optimal solutions.\n\nBelow you find the description of the\
+    \ task you will have to solve. Read it carefully and understand what the problem is and what your solver should do.\n\n\
+    You are an expert programmer specializing in numerical_methods algorithms. Your task is to improve the polynomial_real\
+    \ algorithm implementation with baseline comparison.\n\nThe problem description is:\nPolynomialReal Task:\n\nGiven a polynomial\
+    \ of degree n with all real roots, the task is to approximate the roots of the polynomial.\nThe goal is to compute the\
+    \ approximated roots so that each is within 0.001 of the true value\u2014i.e., correct to at least three decimal places\
+    \ (any extra precision beyond three decimal places is not considered).\nA given solution's distance is said to be the\
+    \ average absolute difference between the approximated roots and the true roots.\n\nFocus on improving the solve method\
+    \ to correctly handle the input format and produce valid solutions efficiently. Your solution will be compared against\
+    \ the reference AlgoTune baseline implementation to measure speedup and correctness.\n\nPERFORMANCE OPTIMIZATION OPPORTUNITIES:\n\
+    You have access to high-performance libraries that can provide significant speedups:\n\n\u2022 **JAX** - JIT compilation\
+    \ for numerical computations that can provide 100x+ speedups\n  JAX offers drop-in NumPy replacements (jax.numpy) that\
+    \ work with JIT compilation\n  Works best with pure functions (no side effects) and may require code restructuring\n\n\
+    \u2022 **Numba** - Alternative JIT compilation, often simpler to use\n\n\u2022 **scipy optimizations** - Direct BLAS/LAPACK\
+    \ access and specialized algorithms\n  Many scipy functions have optimized implementations worth exploring\n\n\u2022 **Vectorization**\
+    \ - Look for opportunities to replace loops with array operations\n\nEXPLORATION STRATEGY:\n1. Profile to identify bottlenecks\
+    \ first\n2. Consider multiple optimization approaches for the same problem\n3. Try both library-specific optimizations\
+    \ and algorithmic improvements\n4. Test different numerical libraries to find the best fit\n"
+evaluator:
+  timeout: 300
+  max_retries: 3
+  cascade_evaluation: false
+  parallel_evaluations: 4
+diff_based_evolution: true
+allow_full_rewrites: false
+max_code_length: 60000

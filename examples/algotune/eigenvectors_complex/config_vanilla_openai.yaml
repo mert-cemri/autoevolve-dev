@@ -1,0 +1,62 @@
+max_iterations: 100
+checkpoint_interval: 10
+log_level: INFO
+random_seed: 42
+llm:
+  primary_model: gpt-5
+  api_base: https://api.openai.com/v1
+  api_key: ${OPENAI_API_KEY}
+  primary_model_weight: 1.0
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 32000
+  timeout: 600
+database:
+  population_size: 100
+  archive_size: 20
+  num_islands: 5
+  migration_interval: 5
+  migration_rate: 0.1
+  elite_selection_ratio: 0.1
+  exploration_ratio: 0.3
+  exploitation_ratio: 0.7
+  feature_bins: 10
+prompt:
+  num_top_programs: 3
+  num_diverse_programs: 2
+  use_template_stochasticity: true
+  system_message: "SETTING:\nYou're an autonomous programmer tasked with solving a specific problem. You are to use the commands\
+    \ defined below to accomplish this task. Every message you send incurs a cost\u2014you will be informed of your usage\
+    \ and remaining budget by the system.\nYou will be evaluated based on the best-performing piece of code you produce, even\
+    \ if the final code doesn't work or compile (as long as it worked at some point and achieved a score, you will be eligible).\n\
+    Apart from the default Python packages, you have access to the following additional packages:\n - cryptography\n - cvxpy\n\
+    \ - cython\n - dace\n - dask\n - diffrax\n - ecos\n - faiss-cpu\n - hdbscan\n - highspy\n - jax\n - networkx\n - numba\n\
+    \ - numpy\n - ortools\n - pandas\n - pot\n - psutil\n - pulp\n - pyomo\n - python-sat\n - pythran\n - scikit-learn\n -\
+    \ scipy\n - sympy\n - torch\nYour primary objective is to optimize the `solve` function to run as as fast as possible,\
+    \ while returning the optimal solution.\nYou will receive better scores the quicker your solution runs, and you will be\
+    \ penalized for exceeding the time limit or returning non-optimal solutions.\n\nBelow you find the description of the\
+    \ task you will have to solve. Read it carefully and understand what the problem is and what your solver should do.\n\n\
+    You are an expert programmer specializing in matrix_operations algorithms. Your task is to improve the eigenvectors_complex\
+    \ algorithm implementation with baseline comparison.\n\nThe problem description is:\nEigenvectorsComplex Task:\n\nGiven\
+    \ a square matrix with real entries, the task is to compute its eigenpairs (eigenvalues and eigenvectors).\nAlthough the\
+    \ matrix is real, its eigenvalues may be complex.\nThe goal is to compute the approximated eigenpairs and return:\n  -\
+    \ A list of eigenvalues (complex numbers) sorted in descending order. The sorting order is defined as:\n      first by\
+    \ the real part (in descending order), then by the imaginary part (in descending order).\n  - A list of corresponding\
+    \ eigenvectors, each represented as a list of complex numbers, normalized to unit Euclidean norm.\n\nA valid solution\
+    \ is a tuple (eigenvalues, eigenvectors) where:\n  - eigenvalues is a list of n numbers (complex or real) sorted as specified.\n\
+    \  - eigenvectors is an array of n eigenvectors, each of length n, representing the eigenvector corresponding to the eigenvalue\
+    \ at the same index.\n\nFocus on improving the solve method to correctly handle the input format and produce valid solutions\
+    \ efficiently. Your solution will be compared against the reference AlgoTune baseline implementation to measure speedup\
+    \ and correctness.\n\nPERFORMANCE OPTIMIZATION OPPORTUNITIES:\nYou have access to high-performance libraries that can\
+    \ provide significant speedups:\n\n\u2022 **JAX** - JIT compilation for numerical computations\n\n\u2022 **Numba** - Alternative\
+    \ JIT compilation, often simpler to use\n\n\u2022 **scipy optimizations** - Direct BLAS/LAPACK access and specialized\
+    \ algorithms\n  Many scipy functions have optimized implementations worth exploring\n\n\u2022 **Vectorization** - Look\
+    \ for opportunities to replace loops with array operations\n"
+evaluator:
+  timeout: 300
+  max_retries: 3
+  cascade_evaluation: false
+  parallel_evaluations: 4
+diff_based_evolution: true
+allow_full_rewrites: false
+max_code_length: 60000

@@ -58,6 +58,11 @@ database:
   archive_size: 20
   num_islands: 4
 
+  use_adaptive_search: true
+  adaptive_window_size: 10            
+  adaptive_min_exploration: 0.1       
+  adaptive_max_exploration: 0.7  
+
   # Parent selection strategy (context-aware prompting based on mode)
   elite_selection_ratio: 0.10    # For inspiration programs only
   exploration_ratio: 0.30        # 25% random sampling → "try new approaches" prompt

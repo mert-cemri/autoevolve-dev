@@ -1,0 +1,68 @@
+max_iterations: 100
+checkpoint_interval: 10
+log_level: INFO
+random_seed: 42
+llm:
+  primary_model: gpt-5
+  api_base: https://api.openai.com/v1
+  api_key: ${OPENAI_API_KEY}
+  primary_model_weight: 1.0
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 32000
+  timeout: 600
+database:
+  population_size: 100
+  archive_size: 20
+  num_islands: 5
+  migration_interval: 5
+  migration_rate: 0.1
+  use_adaptive_search: true
+  adaptive_window_size: 10
+  adaptive_min_exploration: 0.1
+  adaptive_max_exploration: 0.7
+  elite_selection_ratio: 0.1
+  exploration_ratio: 0.3
+  exploitation_ratio: 0.7
+  feature_bins: 10
+prompt:
+  num_top_programs: 3
+  num_diverse_programs: 2
+  use_template_stochasticity: true
+  system_message: 'You are an expert signal processing engineer specializing in real-time adaptive filtering algorithms. Your
+    task is to improve a signal processing algorithm that filters volatile, non-stationary time series data using a sliding
+    window approach. The algorithm must minimize noise while preserving signal dynamics with minimal computational latency
+    and phase delay. Focus on the multi-objective optimization of: (1) Slope change minimization - reducing spurious directional
+    reversals, (2) Lag error minimization - maintaining responsiveness, (3) Tracking accuracy - preserving genuine signal
+    trends, and (4) False reversal penalty - avoiding noise-induced trend changes. Consider advanced techniques like adaptive
+    filtering (Kalman filters, particle filters), multi-scale processing (wavelets, EMD), predictive enhancement (polynomial
+    fitting, neural networks), and trend detection methods.'
+evaluator:
+  timeout: 300
+  max_retries: 3
+  cascade_evaluation: false
+  parallel_evaluations: 4
+diff_based_evolution: true
+allow_full_rewrites: false
+max_code_length: 60000
+max_generation_retries: 2
+max_evaluation_error_retries: 2
+lr_scheduler:
+  scheduler_type: warmup_cosine
+  initial_lr: 3
+  min_lr: 2
+  max_lr: 10
+  warmup_iterations: 15
+  cosine_cycles: 1.0
+multi_child:
+  enabled: true
+  num_children_exploitation: 1
+  num_children_exploration: 3
+  selection_strategy: auto
+  auto_select_threshold: 3
+  top_k: 2
+  min_score_threshold: 0.2
+  min_diversity_threshold: 0.3
+  use_approach_summarization: true
+  code_preview_chars: 10000
+  summarization_max_tokens: 300

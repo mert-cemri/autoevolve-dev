@@ -8,7 +8,7 @@ numba>=0.58.0  # JIT compilation for Python loops
 dask
 pulp
 scipy>=1.11.0  # Latest scipy with optimized BLAS/LAPACK
-ortools>=9.7.0,<9.8.0
+ortools
 pyomo
 highspy
 networkx

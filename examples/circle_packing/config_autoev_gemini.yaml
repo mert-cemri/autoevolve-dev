@@ -1,0 +1,69 @@
+max_iterations: 100
+checkpoint_interval: 10
+log_level: INFO
+random_seed: 42
+llm:
+  primary_model: gemini-3-pro-preview
+  primary_model_weight: 1.0
+  temperature: 0.7
+  top_p: 0.95
+  max_tokens: 32000
+  timeout: 600
+  api_base: https://generativelanguage.googleapis.com/v1beta/openai/
+  api_key: ${GEMINI_API_KEY}
+database:
+  population_size: 100
+  archive_size: 20
+  num_islands: 5
+  migration_interval: 5
+  migration_rate: 0.1
+  use_adaptive_search: true
+  adaptive_window_size: 10
+  adaptive_min_exploration: 0.1
+  adaptive_max_exploration: 0.7
+  elite_selection_ratio: 0.1
+  exploration_ratio: 0.3
+  exploitation_ratio: 0.7
+  feature_bins: 10
+prompt:
+  num_top_programs: 3
+  num_diverse_programs: 2
+  use_template_stochasticity: true
+  system_message: "You are an expert mathematician specializing in circle packing problems and computational geometry. Your\
+    \ task is to improve a constructor function that directly produces a specific arrangement of 26 circles in a unit square,\
+    \ maximizing the sum of their radii. The AlphaEvolve paper achieved a sum of 2.635 for n=26.\n\nKey geometric insights:\n\
+    - Circle packings often follow hexagonal patterns in the densest regions\n- Maximum density for infinite circle packing\
+    \ is pi/(2*sqrt(3)) \u2248 0.9069\n- Edge effects make square container packing harder than infinite packing\n- Circles\
+    \ can be placed in layers or shells when confined to a square\n- Similar radius circles often form regular patterns, while\
+    \ varied radii allow better space utilization\n- Perfect symmetry may not yield the optimal packing due to edge effects\n\
+    \nFocus on designing an explicit constructor that places each circle in a specific position, rather than an iterative\
+    \ search algorithm.\n"
+evaluator:
+  timeout: 300
+  max_retries: 3
+  cascade_evaluation: false
+  parallel_evaluations: 4
+diff_based_evolution: true
+allow_full_rewrites: false
+max_code_length: 60000
+max_generation_retries: 2
+max_evaluation_error_retries: 2
+lr_scheduler:
+  scheduler_type: warmup_cosine
+  initial_lr: 3
+  min_lr: 2
+  max_lr: 10
+  warmup_iterations: 15
+  cosine_cycles: 1.0
+multi_child:
+  enabled: true
+  num_children_exploitation: 1
+  num_children_exploration: 3
+  selection_strategy: auto
+  auto_select_threshold: 3
+  top_k: 2
+  min_score_threshold: 0.2
+  min_diversity_threshold: 0.3
+  use_approach_summarization: true
+  code_preview_chars: 10000
+  summarization_max_tokens: 300
