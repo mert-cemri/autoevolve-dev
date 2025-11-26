@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openevolve.config import Config
 from openevolve.database import Program, ProgramDatabase
-from openevolve.utils.metrics_utils import safe_numeric_average
+from openevolve.utils.metrics_utils import safe_numeric_average, get_fitness_score
 
 logger = logging.getLogger(__name__)
 
@@ -473,29 +473,80 @@ class ProcessParallelController:
                     # Reconstruct program from dict
                     child_program = Program(**result.child_program_dict)
 
-                    # Add to database (will auto-inherit parent's island)
-                    # No need to specify target_island - database will handle parent island inheritance
-                    self.database.add(child_program, iteration=completed_iteration)
-
-                    # Store artifacts
-                    if result.artifacts:
-                        self.database.store_artifacts(child_program.id, result.artifacts)
+                    # Get parent program for score comparison
+                    parent_program = self.database.get(result.parent_id) if result.parent_id else None
                     
-                    # Log evolution trace
-                    if self.evolution_tracer:
-                        # Retrieve parent program for trace logging
-                        parent_program = self.database.get(result.parent_id) if result.parent_id else None
-                        if parent_program:
-                            # Determine island ID
-                            island_id = child_program.metadata.get("island", self.database.current_island)
+                    # Compare scores: only skip if scores are equal, otherwise add
+                    should_add = True
+                    if parent_program:
+                        # Calculate fitness scores using same function as best program tracking
+                        parent_score = get_fitness_score(
+                            parent_program.metrics,
+                            self.config.database.feature_dimensions
+                        )
+                        child_score = get_fitness_score(
+                            child_program.metrics,
+                            self.config.database.feature_dimensions
+                        )
+                        
+                        # Only skip if scores are equal (within epsilon)
+                        epsilon = 1e-6
+                        score_diff = abs(child_score - parent_score)
+                        
+                        if score_diff < epsilon:
+                            # Scores are equal - skip adding
+                            should_add = False
+                            message = (
+                                f"Iteration {completed_iteration}: SKIP - Child {child_program.id[:8]} "
+                                f"score {child_score:.6f} == parent {parent_program.id[:8]} "
+                                f"score {parent_score:.6f} (no change)"
+                            )
+                            logger.info(message)
+                            print(message)
+                        else:
+                            # Scores are different - add (could be improvement or regression)
+                            if child_score > parent_score:
+                                improvement_str = f"(improvement: +{child_score - parent_score:.6f})"
+                            else:
+                                improvement_str = f"(regression: {child_score - parent_score:.6f}, kept for diversity)"
                             
-                            self.evolution_tracer.log_trace(
-                                iteration=completed_iteration,
-                                parent_program=parent_program,
-                                child_program=child_program,
-                                prompt=result.prompt,
-                                llm_response=result.llm_response,
-                                artifacts=result.artifacts,
+                            message = (
+                                f"Iteration {completed_iteration}: ADD - Child {child_program.id[:8]} "
+                                f"score {child_score:.6f} vs parent {parent_program.id[:8]} "
+                                f"score {parent_score:.6f} {improvement_str}"
+                            )
+                            logger.info(message)
+                            print(message)
+                    else:
+                        # No parent found (shouldn't happen, but allow add for safety)
+                        logger.warning(f"Iteration {completed_iteration}: No parent found, adding child anyway")
+                        print(f"Iteration {completed_iteration}: No parent found, adding child anyway")
+                    
+                    # Add to database only if should_add
+                    if should_add:
+                        # Add to database (will auto-inherit parent's island)
+                        # No need to specify target_island - database will handle parent island inheritance
+                        self.database.add(child_program, iteration=completed_iteration)
+
+                        # Store artifacts (only if we added the program)
+                        if result.artifacts:
+                            self.database.store_artifacts(child_program.id, result.artifacts)
+                        
+                        # Log evolution trace (only if we added the program)
+                        if self.evolution_tracer:
+                            # Retrieve parent program for trace logging
+                            parent_program_for_trace = self.database.get(result.parent_id) if result.parent_id else None
+                            if parent_program_for_trace:
+                                # Determine island ID
+                                island_id = child_program.metadata.get("island", self.database.current_island)
+                                
+                                self.evolution_tracer.log_trace(
+                                    iteration=completed_iteration,
+                                    parent_program=parent_program_for_trace,
+                                    child_program=child_program,
+                                    prompt=result.prompt,
+                                    llm_response=result.llm_response,
+                                    artifacts=result.artifacts,
                                 island_id=island_id,
                                 metadata={
                                     "iteration_time": result.iteration_time,
