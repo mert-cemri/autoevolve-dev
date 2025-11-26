@@ -27,6 +27,13 @@ database:
   elite_selection_ratio: 0.15
   exploitation_ratio: 0.65
 
+  # ADAPTIVE EXPLORATION SETTINGS (ablation feature)
+  use_adaptive_search: true
+  adaptive_window_size: 20        # Look at last 20 iterations for stability
+  adaptive_min_exploration: 0.1   # Minimum exploration ratio
+  adaptive_max_exploration: 0.7   # Maximum exploration ratio
+
+
 # Evaluator configuration
 evaluator:
   timeout: 120

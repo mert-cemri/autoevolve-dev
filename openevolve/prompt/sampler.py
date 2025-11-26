@@ -62,6 +62,7 @@ class PromptSampler:
         template_key: Optional[str] = None,
         program_artifacts: Optional[Dict[str, Union[str, bytes]]] = None,
         feature_dimensions: Optional[List[str]] = None,
+        improvement_rate: Optional[float] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -79,6 +80,7 @@ class PromptSampler:
             diff_based_evolution: Whether to use diff-based evolution (True) or full rewrites (False)
             template_key: Optional override for template key
             program_artifacts: Optional artifacts from program evaluation
+            improvement_rate: Recent improvement rate (0.0-1.0) for stagnation-aware prompts
             **kwargs: Additional keys to replace in the user prompt
 
         Returns:
@@ -134,6 +136,9 @@ class PromptSampler:
         fitness_score = get_fitness_score(program_metrics, feature_dimensions)
         feature_coords = format_feature_coordinates(program_metrics, feature_dimensions)
 
+        # Generate stagnation-aware context if improvement rate is available
+        stagnation_context = self._get_stagnation_context(improvement_rate, fitness_score)
+
         # Format the final user message
         user_message = user_template.format(
             metrics=metrics_str,
@@ -147,6 +152,10 @@ class PromptSampler:
             artifacts=artifacts_section,
             **kwargs,
         )
+        
+        # Append stagnation context if present (ensures it's included even if template doesn't have placeholder)
+        if stagnation_context:
+            user_message = user_message + "\n\n" + stagnation_context
 
         return {
             "system": system_message,
@@ -166,6 +175,53 @@ class PromptSampler:
             else:
                 formatted_parts.append(f"- {name}: {value}")
         return "\n".join(formatted_parts)
+
+    def _get_stagnation_context(
+        self, improvement_rate: Optional[float], current_fitness: float
+    ) -> str:
+        """
+        Generate stagnation-aware context when evolution has plateaued.
+        
+        When improvement rate is low (< 0.2), this signals that incremental
+        improvements are not working and a fundamentally different approach is needed.
+        
+        Args:
+            improvement_rate: Recent improvement rate (0.0-1.0), None if not available
+            current_fitness: Current program fitness score
+            
+        Returns:
+            String with stagnation guidance to append to prompt, or empty string if not stagnant
+        """
+        if improvement_rate is None:
+            return ""
+        
+        # Threshold: if improvement rate < 20%, consider it stagnation
+        stagnation_threshold = 0.2
+        
+        if improvement_rate >= stagnation_threshold:
+            return ""
+        
+        return f"""## EVOLUTION STATUS: STAGNATION DETECTED
+
+**CRITICAL**: Evolution has plateaued. Recent improvement rate: {improvement_rate:.1%}
+Current fitness: {current_fitness:.4f}
+
+### BREAKTHROUGH MODE ACTIVATED
+
+The current approach has reached a local optimum. Incremental improvements are not working.
+You need to generate a **FUNDAMENTALLY DIFFERENT** algorithmic approach.
+
+**DO NOT** make small tweaks or refinements. Instead:
+
+1. **Question fundamental assumptions**: What if the problem can be solved differently?
+2. **Try different algorithms**: Consider alternative algorithmic paradigms
+3. **Change data structures**: Different representations might unlock better solutions
+4. **Break constraints**: Temporarily ignore some constraints to find new approaches
+5. **Combine approaches**: Merge ideas from different solution strategies
+
+**Goal**: Find a structurally different solution that breaks out of the current local optimum.
+The solution should be correct and functional, but use a completely different approach than previous attempts.
+"""
 
     def _identify_improvement_areas(
         self,

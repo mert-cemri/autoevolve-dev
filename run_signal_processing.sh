@@ -11,6 +11,7 @@ OUTPUT="adaptive_exploration_stagnation_prompts"
 EXAMPLE="${BASE}/examples/${TASK}"
 CONFIG="${EXAMPLE}/config.yaml"
 
+
 python ${BASE}/openevolve-run.py \
     ${EXAMPLE}/initial_program.py \
     ${EXAMPLE}/evaluator.py \

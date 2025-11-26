@@ -179,6 +179,7 @@ def _run_iteration_worker(
             diff_based_evolution=_worker_config.diff_based_evolution,
             program_artifacts=parent_artifacts,
             feature_dimensions=db_snapshot.get("feature_dimensions", []),
+            improvement_rate=db_snapshot.get("improvement_rate"),
         )
 
         iteration_start = time.time()
@@ -370,6 +371,19 @@ class ProcessParallelController:
             "feature_dimensions": self.database.config.feature_dimensions,
             "artifacts": {},  # Will be populated selectively
         }
+        
+        # Include improvement rate for stagnation-aware prompts
+        if (
+            self.database.use_adaptive_search
+            and len(self.database.recent_improvements) > 0
+        ):
+            improvement_rate = (
+                sum(self.database.recent_improvements)
+                / len(self.database.recent_improvements)
+            )
+            snapshot["improvement_rate"] = improvement_rate
+        else:
+            snapshot["improvement_rate"] = None
 
         # Include artifacts for programs that might be selected
         # IMPORTANT: This limits artifacts (execution outputs/errors) to first 100 programs only.
