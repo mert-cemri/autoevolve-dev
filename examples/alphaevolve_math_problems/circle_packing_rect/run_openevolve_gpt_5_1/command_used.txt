@@ -1,0 +1,5 @@
+# Command executed for Run 1
+# Timestamp: 2025-11-25 01:48:21
+# Working directory: /Users/cusgadmin/Documents/11_24/math_probs/autoevolve/examples/alphaevolve_math_problems/circle_packing_rect
+
+python ../../../openevolve-run.py initial_program.py evaluator.py --config config.yaml --output run_openevolve_gpt_5_1/openevolve_output
