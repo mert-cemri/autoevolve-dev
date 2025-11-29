@@ -1,0 +1,21 @@
+#!/bin/bash
+
+# === SETUP ===
+BASE="$(cd "$(dirname "$0")" && pwd)"
+
+# === EDIT THESE ===
+TASK="llm_sql"
+OUTPUT="breakthrough_paradigms"
+
+# === RUN ===
+EXAMPLE="${BASE}/examples/${TASK}"
+CONFIG="${EXAMPLE}/config.yaml"
+
+export OPENAI_API_KEY="${OPENAI_API_KEY:-your-api-key-here}"
+
+python ${BASE}/openevolve-run.py \
+    ${EXAMPLE}/initial_program.py \
+    ${EXAMPLE}/evaluator.py \
+    --config ${CONFIG} \
+    --output ${EXAMPLE}/${OUTPUT}
+

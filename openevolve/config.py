@@ -362,6 +362,11 @@ class Config:
     convergence_threshold: float = 0.001
     early_stopping_metric: str = "combined_score"
 
+    # Stagnation detection and paradigm rotation settings
+    stagnation_window: int = 5  # Number of iterations to track for stagnation
+    stagnation_threshold: float = 0.01  # Minimum improvement rate (1% total over the window period)
+    stagnation_paradigm_samples: int = 3  # Number of children to generate when stagnant
+
     @classmethod
     def from_yaml(cls, path: Union[str, Path]) -> "Config":
         """Load configuration from a YAML file"""

@@ -79,12 +79,17 @@ def evaluate(program_path):
                 "error": "Missing algorithm function",
             }
 
-        # Test on different datasets
-        test_files = ["datasets/movies.csv",
-        "datasets/beer.csv",
-        "datasets/BIRD.csv",
-        "datasets/PDMX.csv",
-        "datasets/products.csv"]
+        # Get the directory where this evaluator file is located
+        evaluator_dir = os.path.dirname(os.path.abspath(__file__))
+        
+        # Test on different datasets (paths relative to evaluator directory)
+        test_files = [
+            os.path.join(evaluator_dir, "datasets", "movies.csv"),
+            os.path.join(evaluator_dir, "datasets", "beer.csv"),
+            os.path.join(evaluator_dir, "datasets", "BIRD.csv"),
+            os.path.join(evaluator_dir, "datasets", "PDMX.csv"),
+            os.path.join(evaluator_dir, "datasets", "products.csv")
+        ]
 
         col_merges = [
             [['movieinfo', 'movietitle', 'rottentomatoeslink']],
@@ -97,6 +102,7 @@ def evaluate(program_path):
         failed_files = 0
         hit_rates = []
         total_runtime = 0.0
+        processed_files = 0
         
         for filename, col_merge in zip(test_files, col_merges):
             try:
@@ -125,12 +131,20 @@ def evaluate(program_path):
 
                 hit_rates.append(hit_rate)
                 total_runtime += runtime
+                processed_files += 1
 
             except Exception as e:
                 print(f"Failed to process {os.path.basename(filename)}: {str(e)}")
                 failed_files += 1
                 break
 
+        if processed_files == 0:
+            return {
+                "combined_score": 0.0,
+                "runs_successfully": 0.0,
+                "error": "No datasets were processed successfully",
+            }
+        
         if failed_files > 0:
             return {
                 "combined_score": 0.0,
@@ -138,8 +152,8 @@ def evaluate(program_path):
                 "error": "1 or more files failed to run",
             }
 
-        average_hit_rate = sum(hit_rates) / len(test_files)
-        average_runtime = total_runtime / len(test_files)
+        average_hit_rate = sum(hit_rates) / processed_files
+        average_runtime = total_runtime / processed_files
 
         score = 0.95 * average_hit_rate + 0.05 * (12 - min(12, average_runtime)) / 12
 
@@ -157,11 +171,16 @@ def evaluate(program_path):
 
 
 if __name__ == "__main__":
-    test_files = ["datasets/movies.csv",
-        "datasets/beer.csv",
-        "datasets/BIRD.csv",
-        "datasets/PDMX.csv",
-        "datasets/products.csv"]
+    # Get the directory where this evaluator file is located
+    evaluator_dir = os.path.dirname(os.path.abspath(__file__))
+    
+    test_files = [
+        os.path.join(evaluator_dir, "datasets", "movies.csv"),
+        os.path.join(evaluator_dir, "datasets", "beer.csv"),
+        os.path.join(evaluator_dir, "datasets", "BIRD.csv"),
+        os.path.join(evaluator_dir, "datasets", "PDMX.csv"),
+        os.path.join(evaluator_dir, "datasets", "products.csv")
+    ]
     col_merges = [
         [['movieinfo', 'movietitle', 'rottentomatoeslink']],
         [['beer/beerId', 'beer/name']],

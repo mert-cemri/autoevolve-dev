@@ -1,0 +1,27 @@
+{
+  "id": "34e08a04-de35-40f6-acc8-1055b81c28c0",
+  "generation": 2,
+  "iteration": 23,
+  "current_iteration": 20,
+  "metrics": {
+    "runs_successfully": 1.0,
+    "composite_score": 0.37585203907541664,
+    "output_length": 91.0,
+    "overall_score": 0.34469156990316097,
+    "slope_changes": 224.8,
+    "lag_error": 0.8759640307111211,
+    "avg_error": 1.4779417885353747,
+    "false_reversals": 179.2,
+    "correlation": 0.39005442495974285,
+    "noise_reduction": 0.0,
+    "smoothness_score": 0.08169934640522876,
+    "responsiveness_score": 0.5330592610674579,
+    "accuracy_score": 0.39005442495974285,
+    "efficiency_score": 1.0,
+    "execution_time": 0.001600933074951172,
+    "success_rate": 1.0
+  },
+  "language": "python",
+  "timestamp": 1764110811.096102,
+  "saved_at": 1764110826.6374211
+}

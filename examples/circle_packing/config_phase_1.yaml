@@ -49,3 +49,4 @@ evaluator:
 # Evolution settings
 diff_based_evolution: false  # Use full rewrites instead of diffs
 allow_full_rewrites: true    # Allow full rewrites for constructor functions
+max_code_length: 12000      # Maximum allowed code length in characters

@@ -62,6 +62,11 @@ class PromptSampler:
         template_key: Optional[str] = None,
         program_artifacts: Optional[Dict[str, Union[str, bytes]]] = None,
         feature_dimensions: Optional[List[str]] = None,
+        is_stagnant: bool = False,
+        best_program_code: Optional[str] = None,
+        best_score: float = 0.0,
+        current_paradigms: Optional[List[Dict[str, Any]]] = None,
+        paradigm_index: int = 0,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -134,8 +139,73 @@ class PromptSampler:
         fitness_score = get_fitness_score(program_metrics, feature_dimensions)
         feature_coords = format_feature_coordinates(program_metrics, feature_dimensions)
 
+        # Add stagnation section if stagnant (clean, non-intrusive)
+        stagnation_section = ""
+        if is_stagnant:
+            # Use LLM-generated paradigms only (no hardcoded fallback)
+            if current_paradigms and len(current_paradigms) > 0:
+                # Use generated paradigm (rotate through them)
+                paradigm = current_paradigms[paradigm_index % len(current_paradigms)]
+                stagnation_section = f"""
+## ⚠️ STAGNATION DETECTED: BREAKTHROUGH IDEA REQUIRED
+
+The best program has stalled at score {best_score:.6f}. You MUST implement this breakthrough idea to improve it:
+
+**BREAKTHROUGH IDEA TO IMPLEMENT:**
+{paradigm.get('idea', 'N/A')}
+
+**HOW TO IMPLEMENT IT:**
+{paradigm.get('description', 'N/A')}
+
+**WHAT TO OPTIMIZE:**
+{paradigm.get('what_to_optimize', 'N/A')}
+
+**IMPORTANT CONSIDERATIONS:**
+{paradigm.get('cautions', 'N/A')}
+
+**YOUR TASK:**
+Modify the program below to implement the breakthrough idea above. Your goal is to achieve a score better than {best_score:.6f}.
+
+**CRITICAL:**
+- You MUST implement the breakthrough idea
+- Ensure the paradigm is actually used in your implementation (not just mentioned in comments)
+- Correctness is essential - your implementation must be correct and functional
+- Verify output format matches evaluator requirements
+- Make purposeful changes that implement the idea
+- Test your implementation logic carefully
+
+---
+"""
+            else:
+                # No generated paradigms available yet - just log stagnation
+                # Will use paradigms once LLM generates them
+                stagnation_section = f"""
+## ⚠️ STAGNATION DETECTED
+
+The current best program has stalled at score {best_score:.6f}. Breakthrough ideas are being generated.
+
+**OBJECTIVE:** Make your best attempt to develop a different approach that achieves a score better than {best_score:.6f}.
+
+**IMPORTANT:**
+- Correctness is critical - ensure your implementation is correct and functional
+- Make purposeful, well-thought-out changes
+- Avoid random or excessive changes - focus on meaningful improvements
+- Test your logic carefully to ensure it works correctly
+
+---
+
+## Current Best Program (for reference):
+```{language}
+{best_program_code if best_program_code else ''}
+```
+
+---
+"""
+
         # Format the final user message
-        user_message = user_template.format(
+        # Note: stagnation_section already includes task instructions, so no need to override template
+        
+        user_message = stagnation_section + user_template.format(
             metrics=metrics_str,
             fitness_score=f"{fitness_score:.4f}",
             feature_coords=feature_coords,

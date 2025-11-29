@@ -1,5 +1,5 @@
 # Configuration for Real-Time Adaptive Signal Processing Example
-max_iterations: 20
+max_iterations: 100
 checkpoint_interval: 1
 log_level: "INFO"
 

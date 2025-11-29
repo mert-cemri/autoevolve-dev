@@ -19,7 +19,6 @@ from openevolve.utils.metrics_utils import safe_numeric_average
 
 logger = logging.getLogger(__name__)
 
-
 @dataclass
 class SerializableResult:
     """Result that can be pickled and sent between processes"""
@@ -166,6 +165,15 @@ def _run_iteration_worker(
         # Best programs only (for previous attempts section, focused on top performers)
         best_programs_only = island_programs[: _worker_config.prompt.num_top_programs]
 
+        # Get stagnation info (clean, optional)
+        is_stagnant = db_snapshot.get("is_stagnant", False)
+        best_program_code = db_snapshot.get("best_program_code")
+        best_score = db_snapshot.get("best_score", 0.0)
+        
+        # Get generated paradigms if available (clean, optional)
+        current_paradigms = db_snapshot.get("current_paradigms", [])
+        paradigm_index = db_snapshot.get("paradigm_index", 0)
+        
         # Build prompt
         prompt = _worker_prompt_sampler.build_prompt(
             current_program=parent.code,
@@ -179,6 +187,11 @@ def _run_iteration_worker(
             diff_based_evolution=_worker_config.diff_based_evolution,
             program_artifacts=parent_artifacts,
             feature_dimensions=db_snapshot.get("feature_dimensions", []),
+            is_stagnant=is_stagnant,
+            best_program_code=best_program_code,
+            best_score=best_score,
+            current_paradigms=current_paradigms,
+            paradigm_index=paradigm_index,
         )
 
         iteration_start = time.time()
@@ -275,12 +288,13 @@ def _run_iteration_worker(
 class ProcessParallelController:
     """Controller for process-based parallel evolution"""
 
-    def __init__(self, config: Config, evaluation_file: str, database: ProgramDatabase, evolution_tracer=None, file_suffix: str = ".py"):
+    def __init__(self, config: Config, evaluation_file: str, database: ProgramDatabase, evolution_tracer=None, file_suffix: str = ".py", output_dir: Optional[str] = None):
         self.config = config
         self.evaluation_file = evaluation_file
         self.database = database
         self.evolution_tracer = evolution_tracer
         self.file_suffix = file_suffix
+        self.output_dir = output_dir  # Store output_dir for logging
 
         self.executor: Optional[ProcessPoolExecutor] = None
         self.shutdown_event = mp.Event()
@@ -290,7 +304,79 @@ class ProcessParallelController:
         self.num_workers = config.evaluator.parallel_evaluations
         self.num_islands = config.database.num_islands
 
+        # Stagnation tracking (clean, optional feature)
+        self.best_score_history: List[float] = []
+        self.is_stagnant: bool = False
+        self.stagnation_logger: Optional[logging.Logger] = None
+        self._setup_stagnation_logging()
+        
+        # Async paradigm generation (clean, simple)
+        self.paradigm_generation_task: Optional[asyncio.Task] = None
+        self.current_paradigms: List[Dict[str, Any]] = []
+        self.paradigms_used_count: int = 0
+        self.paradigms_uses_per_paradigm: int = 2  # Use each paradigm 2 times
+        self.iteration_paradigm_map: Dict[int, Dict[str, Any]] = {}  # Track which iteration used which paradigm
+        
+        # Track previously tried paradigms and their outcomes
+        self.previously_tried_paradigms: List[Dict[str, Any]] = []  # List of tried ideas with outcomes
+
         logger.info(f"Initialized process parallel controller with {self.num_workers} workers")
+    
+    def _setup_stagnation_logging(self) -> None:
+        """Setup separate logger for stagnation monitoring (clean, optional feature)"""
+        try:
+            # Get log directory - use same as main logger (output_dir/logs)
+            if self.config.log_dir:
+                log_dir = Path(self.config.log_dir)
+            elif self.output_dir:
+                # Use output_dir/logs (same as main logger)
+                log_dir = Path(self.output_dir) / "logs"
+            else:
+                # Fallback to evaluation_file parent / logs
+                log_dir = Path(self.evaluation_file).parent / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            
+            # Create stagnation logger
+            stagnation_logger = logging.getLogger(f"{__name__}.stagnation")
+            stagnation_logger.setLevel(logging.INFO)
+            
+            # Remove existing handlers to avoid duplicates
+            stagnation_logger.handlers.clear()
+            
+            # Create file handler for stagnation log with immediate flushing
+            log_file = log_dir / "stagnation_monitor.log"
+            
+            # Create formatter with timestamp
+            formatter = logging.Formatter('%(asctime)s | %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+            
+            # Create custom handler that flushes immediately after each log
+            class FlushingFileHandler(logging.FileHandler):
+                def emit(self, record):
+                    super().emit(record)
+                    self.flush()
+            
+            flushing_handler = FlushingFileHandler(log_file, mode='a')
+            flushing_handler.setLevel(logging.INFO)
+            flushing_handler.setFormatter(formatter)
+            
+            stagnation_logger.addHandler(flushing_handler)
+            stagnation_logger.propagate = False  # Don't propagate to root logger
+            
+            self.stagnation_logger = stagnation_logger
+            logger.info(f"✅ Stagnation logging initialized: {log_file}")
+            
+            # Log initial setup
+            if self.stagnation_logger:
+                self.stagnation_logger.info(
+                    f"INIT | Stagnation monitoring initialized | "
+                    f"Window: {getattr(self.config, 'stagnation_window', 5)} | "
+                    f"Threshold: {getattr(self.config, 'stagnation_threshold', 0.01)*100:.2f}%"
+                )
+            
+        except Exception as e:
+            # Never break initialization - just log and continue without stagnation logger
+            logger.warning(f"Failed to setup stagnation logging (non-fatal): {e}")
+            self.stagnation_logger = None
 
     def _serialize_config(self, config: Config) -> dict:
         """Serialize config object to a dictionary that can be pickled"""
@@ -360,6 +446,316 @@ class ProcessParallelController:
         logger.info("Graceful shutdown requested...")
         self.shutdown_event.set()
 
+
+    def _check_stagnation(self, iteration: int, iteration_score: Optional[float] = None) -> None:
+        """Check for stagnation and update state (clean, non-intrusive)"""
+        try:
+            best_program = self.database.get_best_program()
+            if not best_program or not best_program.metrics:
+                return
+            
+            # Get best score
+            best_score = best_program.metrics.get("combined_score")
+            if best_score is None:
+                best_score = safe_numeric_average(best_program.metrics)
+            
+            # Update history
+            self.best_score_history.append(best_score)
+            window = getattr(self.config, 'stagnation_window', 5)
+            if len(self.best_score_history) > window:
+                self.best_score_history.pop(0)
+            
+            # Log every iteration (even before window is reached)
+            if self.stagnation_logger:
+                iteration_score_str = f" | Iteration score: {iteration_score:.6f}" if iteration_score is not None else ""
+                if len(self.best_score_history) < window:
+                    # Building history
+                    self.stagnation_logger.info(
+                        f"CHECK | Iteration {iteration} | "
+                        f"Best score: {best_score:.6f}{iteration_score_str} | "
+                        f"History: [{', '.join(f'{s:.6f}' for s in self.best_score_history)}] | "
+                        f"Building history ({len(self.best_score_history)}/{window})"
+                    )
+            
+            # Check stagnation (need at least window size to check)
+            if len(self.best_score_history) >= window:
+                old_best = self.best_score_history[0]
+                new_best = self.best_score_history[-1]
+                threshold = getattr(self.config, 'stagnation_threshold', 0.01)
+                
+                # Calculate improvement rate (total improvement over the window period)
+                if old_best > 0:
+                    improvement_rate = (new_best - old_best) / old_best
+                else:
+                    improvement_rate = 0.0
+                
+                was_stagnant = self.is_stagnant
+                self.is_stagnant = improvement_rate < threshold
+                
+                # Log stagnation check (simple)
+                if self.stagnation_logger:
+                    iteration_score_str = f" | Iteration score: {iteration_score:.6f}" if iteration_score is not None else ""
+                    self.stagnation_logger.info(
+                        f"CHECK | Iteration {iteration} | "
+                        f"Best score: {best_score:.6f}{iteration_score_str} | "
+                        f"History: [{', '.join(f'{s:.6f}' for s in self.best_score_history)}] | "
+                        f"Improvement rate: {improvement_rate*100:.2f}% | "
+                        f"Stagnant: {self.is_stagnant}"
+                    )
+                
+                # Log when stagnation state changes
+                if was_stagnant != self.is_stagnant:
+                    if self.is_stagnant:
+                        logger.info(f"⚠️  Stagnation detected at iteration {iteration}")
+                        if self.stagnation_logger:
+                            self.stagnation_logger.info(
+                                f"STAGNATION DETECTED | Iteration {iteration} | "
+                                f"Best score: {best_score:.6f}"
+                            )
+                        
+                        # Start async paradigm generation if not already running
+                        if self.paradigm_generation_task is None or self.paradigm_generation_task.done():
+                            self.paradigm_generation_task = asyncio.create_task(
+                                self._generate_paradigms_async(best_program.code, best_score)
+                            )
+                            logger.info("Started async paradigm generation")
+                            if self.stagnation_logger:
+                                self.stagnation_logger.info(
+                                    f"PARADIGMS_GENERATION_STARTED | Iteration: {iteration} | "
+                                    f"Best score: {best_score:.6f}"
+                                )
+                    else:
+                        # Stagnation cleared - cancel paradigm generation if still running
+                        if self.paradigm_generation_task and not self.paradigm_generation_task.done():
+                            self.paradigm_generation_task.cancel()
+                            logger.info(f"⚠️ Iteration {iteration}: Stagnation cleared - cancelled paradigm generation")
+                            if self.stagnation_logger:
+                                self.stagnation_logger.info(
+                                    f"PARADIGM_GENERATION_CANCELLED | Iteration: {iteration} | "
+                                    f"Reason: Stagnation cleared"
+                                )
+                        # Clear paradigms if any
+                        if self.current_paradigms:
+                            cleared_count = len(self.current_paradigms)
+                            self.current_paradigms = []
+                            self.paradigms_used_count = 0
+                            logger.info(f"⚠️ Iteration {iteration}: Stagnation cleared - cleared {cleared_count} paradigms")
+                            if self.stagnation_logger:
+                                self.stagnation_logger.info(
+                                    f"PARADIGMS_CLEARED | Iteration: {iteration} | "
+                                    f"Reason: Stagnation cleared | "
+                                    f"Paradigms cleared: {cleared_count}"
+                                )
+                        logger.info(f"✅ Stagnation cleared at iteration {iteration}")
+                        if self.stagnation_logger:
+                            self.stagnation_logger.info(
+                                f"STAGNATION CLEARED | Iteration {iteration} | "
+                                f"Best score: {best_score:.6f}"
+                            )
+        except Exception as e:
+            # Never break evolution - just log and continue
+            logger.debug(f"Stagnation check error (non-fatal): {e}")
+    
+    async def _generate_paradigms_async(self, best_program_code: str, best_score: float) -> None:
+        """Generate paradigms asynchronously (robust, well-coded)"""
+        try:
+            # Get paths
+            example_dir = Path(self.evaluation_file).parent
+            config_path = example_dir / "config.yaml"
+            evaluator_path = Path(self.evaluation_file)
+            
+            if not config_path.exists():
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning(f"PARADIGMS_GENERATION_FAILED | Config not found: {config_path}")
+                logger.debug(f"Paradigm generation skipped: config not found at {config_path}")
+                return
+            
+            if not evaluator_path.exists():
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning(f"PARADIGMS_GENERATION_FAILED | Evaluator not found: {evaluator_path}")
+                logger.debug(f"Paradigm generation skipped: evaluator not found at {evaluator_path}")
+                return
+            
+            # Get API key (check multiple sources)
+            api_key = None
+            
+            # Try config.llm.api_key first
+            if hasattr(self.config.llm, 'api_key') and self.config.llm.api_key:
+                api_key = self.config.llm.api_key
+            
+            # Try first model's api_key
+            if not api_key and self.config.llm.models and len(self.config.llm.models) > 0:
+                if hasattr(self.config.llm.models[0], 'api_key') and self.config.llm.models[0].api_key:
+                    api_key = self.config.llm.models[0].api_key
+            
+            # Try environment variable as fallback
+            if not api_key:
+                import os
+                api_key = os.environ.get("OPENAI_API_KEY")
+            
+            if not api_key:
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning(
+                        "PARADIGMS_GENERATION_FAILED | No API key found "
+                        "(checked config.llm.api_key, config.llm.models[0].api_key, OPENAI_API_KEY env)"
+                    )
+                logger.warning("Paradigm generation skipped: no API key found in any source")
+                return
+            
+            # Import generate_paradigms function
+            import sys
+            import importlib.util
+            module_path = Path(__file__).parent.parent / "generate_breakthrough_paradigms.py"
+            if not module_path.exists():
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning(f"PARADIGMS_GENERATION_FAILED | Module not found: {module_path}")
+                logger.error(f"Paradigm generation module not found: {module_path}")
+                return
+            
+            spec = importlib.util.spec_from_file_location("generate_breakthrough_paradigms", module_path)
+            if spec is None or spec.loader is None:
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning("PARADIGMS_GENERATION_FAILED | Failed to load module")
+                logger.error("Failed to load paradigm generation module")
+                return
+            
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["generate_breakthrough_paradigms"] = module
+            spec.loader.exec_module(module)
+            generate_paradigms = module.generate_paradigms
+            
+            # Model and temperature diversity: Randomly select for diversity
+            import random
+            # Full list of available models
+            available_models = [
+                "gpt-4o",
+                "gpt-5-nano",
+            ]
+            available_temperatures = [0.5, 0.7]
+            
+            model = random.choice(available_models)
+            # gpt-5 models don't support custom temperature (only default 1)
+            # So we only randomize temperature for non-gpt-5 models
+            if model.startswith("gpt-5"):
+                temperature = 1.0  # gpt-5 default
+            else:
+                temperature = random.choice(available_temperatures)
+            
+            if self.stagnation_logger:
+                self.stagnation_logger.info(f"PARADIGMS_GENERATION_STARTED | Model: {model} | Temperature: {temperature} | Best score: {best_score:.6f}")
+            
+            # Build previously tried ideas list with clear structured format
+            previously_tried_ideas = []
+            for tried in self.previously_tried_paradigms:
+                idea = tried['idea']
+                status = tried['status']
+                reason = tried['reason']
+                score = tried.get('score', 0.0)
+                best_before = tried.get('best_score_before', 0.0)
+                
+                # Calculate improvement percentage
+                if best_before > 0:
+                    pct_change = ((score - best_before) / best_before) * 100
+                    pct_str = f"{pct_change:+.2f}%"
+                else:
+                    pct_str = "N/A"
+                
+                # Clear format: status, idea description, and score change
+                # Keep idea description full (not truncated) so LLM can see what was tried
+                idea_desc = idea[:100] if len(idea) > 100 else idea  # Slightly longer for context
+                if status == 'success':
+                    previously_tried_ideas.append(
+                        f"SUCCESS: {idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str})"
+                    )
+                elif status == 'failed':
+                    previously_tried_ideas.append(
+                        f"FAILED: {idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str})"
+                    )
+                elif status == 'correctness':
+                    previously_tried_ideas.append(
+                        f"FAILED: {idea_desc} | Score: {best_before:.6f} → 0.000000 (correctness issue, hard to implement)"
+                    )
+                else:
+                    previously_tried_ideas.append(
+                        f"UNCLEAR: {idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str})"
+                    )
+            
+            # Call LLM to generate paradigms with timeout
+            # Increased timeout for GPT-5 models with thinking tokens (can take 10+ minutes)
+            try:
+                paradigms = await asyncio.wait_for(
+                    generate_paradigms(
+                        config_path=str(config_path),
+                        evaluator_path=str(evaluator_path),
+                        api_key=api_key,
+                        api_base=self.config.llm.api_base or "https://api.openai.com/v1",
+                        model=model,
+                        temperature=temperature,
+                        output_path=None,
+                        best_program_code=best_program_code,
+                        best_score=best_score,
+                        previously_tried_ideas=previously_tried_ideas if previously_tried_ideas else None,
+                    ),
+                    timeout=900.0  # 15 minutes - GPT-5 with thinking tokens needs more time
+                )
+            except asyncio.TimeoutError:
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning("PARADIGMS_GENERATION_FAILED | Timeout after 15 minutes")
+                logger.warning("Paradigm generation timed out after 15 minutes")
+                return
+            except Exception as e:
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning(f"PARADIGMS_GENERATION_FAILED | LLM call error: {e}")
+                logger.warning(f"Paradigm generation LLM call failed: {e}")
+                return
+            
+            # Validate paradigms
+            if not paradigms:
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning("PARADIGMS_GENERATION_FAILED | Empty list returned")
+                logger.warning("Paradigm generation returned empty list")
+                return
+            
+            if not isinstance(paradigms, list):
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning(f"PARADIGMS_GENERATION_FAILED | Invalid type: {type(paradigms)}")
+                logger.warning(f"Paradigm generation returned invalid type: {type(paradigms)}")
+                return
+            
+            # Use paradigms (simple - no effectiveness check)
+            self.current_paradigms = paradigms
+            self.paradigms_used_count = 0
+            
+            if self.stagnation_logger:
+                self.stagnation_logger.info(
+                    f"PARADIGMS_GENERATED | Count: {len(paradigms)} | "
+                    f"Best score: {best_score:.6f}"
+                )
+                for i, p in enumerate(paradigms, 1):
+                    if not isinstance(p, dict):
+                        continue
+                    self.stagnation_logger.info("")
+                    self.stagnation_logger.info(f"PARADIGM_{i}_FULL:")
+                    self.stagnation_logger.info(f"  Idea: {p.get('idea', 'N/A')}")
+                    self.stagnation_logger.info(f"  Description: {p.get('description', 'N/A')}")
+                    self.stagnation_logger.info(f"  What to optimize: {p.get('what_to_optimize', 'N/A')}")
+                    self.stagnation_logger.info(f"  Cautions: {p.get('cautions', 'N/A')}")
+                    self.stagnation_logger.info("")
+            
+            logger.info(f"✅ Generated {len(paradigms)} breakthrough paradigms")
+                
+        except Exception as e:
+            import traceback
+            error_msg = str(e)
+            traceback_str = traceback.format_exc()
+            
+            if self.stagnation_logger:
+                self.stagnation_logger.warning(f"PARADIGMS_GENERATION_FAILED | Error: {error_msg}")
+                self.stagnation_logger.debug(f"Traceback: {traceback_str}")
+            
+            logger.error(f"Paradigm generation error: {error_msg}")
+            logger.debug(f"Paradigm generation traceback: {traceback_str}")
+
     def _create_database_snapshot(self) -> Dict[str, Any]:
         """Create a serializable snapshot of the database state"""
         # Only include necessary data for workers
@@ -370,6 +766,24 @@ class ProcessParallelController:
             "feature_dimensions": self.database.config.feature_dimensions,
             "artifacts": {},  # Will be populated selectively
         }
+
+        # Include stagnation info (clean, optional)
+        snapshot["is_stagnant"] = self.is_stagnant
+        
+        # Include generated paradigms if available (clean, optional)
+        # Note: Actual paradigm selection happens in submission loop, not here
+        # This is just for reference - the real paradigm is passed to _submit_iteration
+        snapshot["current_paradigms"] = self.current_paradigms
+        snapshot["paradigm_index"] = 0  # Will be set in _submit_iteration based on passed paradigm
+        
+        # Get best program info for stagnation prompt
+        best_program = self.database.get_best_program()
+        if best_program:
+            snapshot["best_program_code"] = best_program.code
+            snapshot["best_score"] = best_program.metrics.get("combined_score", safe_numeric_average(best_program.metrics))
+        else:
+            snapshot["best_program_code"] = None
+            snapshot["best_score"] = 0.0
 
         # Include artifacts for programs that might be selected
         # IMPORTANT: This limits artifacts (execution outputs/errors) to first 100 programs only.
@@ -534,12 +948,63 @@ class ProcessParallelController:
                         self.database.migrate_programs()
                         self.database.log_island_status()
 
-                    # Log progress
+                    # Log progress (mark if used paradigms - check iteration_paradigm_map for accurate tracking)
+                    paradigm_marker = ""
+                    paradigm_info = ""
+                    # Check if this iteration used a paradigm (even if paradigms were cleared)
+                    paradigm_used = self.iteration_paradigm_map.get(completed_iteration)
+                    if paradigm_used:
+                        paradigm_marker = " [BREAKTHROUGH PARADIGM]"
+                        paradigm_info = f" | Paradigm: {paradigm_used.get('idea', 'N/A')[:40]}"
+                        
+                        # Track paradigm result for future learning
+                        iteration_score = child_program.metrics.get('combined_score', safe_numeric_average(child_program.metrics))
+                        best_score_before = paradigm_used.get('best_score_before', 0.0)
+                        idea = paradigm_used.get('idea', '')
+                        
+                        # Determine status: success = any increase, failure = any decrease
+                        if iteration_score == 0.0:
+                            status = 'correctness'
+                            reason = 'Score 0 - correctness issue, hard to implement'
+                        elif iteration_score > best_score_before:
+                            status = 'success'
+                            reason = f'Improved from {best_score_before:.6f} to {iteration_score:.6f}'
+                        elif iteration_score < best_score_before:
+                            status = 'failed'
+                            reason = f'Regressed from {best_score_before:.6f} to {iteration_score:.6f}'
+                        else:
+                            status = 'unclear'
+                            reason = 'No change'
+                        
+                        # Store result for future paradigm generation
+                        self.previously_tried_paradigms.append({
+                            'idea': idea,
+                            'score': iteration_score,
+                            'best_score_before': best_score_before,
+                            'improvement': iteration_score - best_score_before,
+                            'status': status,
+                            'reason': reason
+                        })
+                        
+                        # Log to stagnation logger
+                        if self.stagnation_logger:
+                            best_score = self.database.get_best_program().metrics.get('combined_score', safe_numeric_average(self.database.get_best_program().metrics)) if self.database.get_best_program() else 0.0
+                            self.stagnation_logger.info(
+                                f"PARADIGM_COMPLETED | Iteration {completed_iteration} | "
+                                f"Program {child_program.id} | "
+                                f"Iteration score: {iteration_score:.6f} | "
+                                f"Best score: {best_score:.6f} | "
+                                f"Paradigm idea: {paradigm_used.get('idea', 'N/A')[:80]}"
+                            )
+                        # Clean up mapping after logging (safe delete)
+                        if completed_iteration in self.iteration_paradigm_map:
+                            del self.iteration_paradigm_map[completed_iteration]
+                    
                     logger.info(
                         f"Iteration {completed_iteration}: "
                         f"Program {child_program.id} "
                         f"(parent: {result.parent_id}) "
-                        f"completed in {result.iteration_time:.2f}s"
+                        f"completed in {result.iteration_time:.2f}s{paradigm_marker}{paradigm_info}"
                     )
 
                     if child_program.metrics:
@@ -574,6 +1039,60 @@ class ProcessParallelController:
                             f"🌟 New best solution found at iteration {completed_iteration}: "
                             f"{child_program.id}"
                         )
+                    
+                    # Check stagnation (clean, non-intrusive)
+                    iteration_score = child_program.metrics.get('combined_score', safe_numeric_average(child_program.metrics))
+                    was_stagnant_before_check = self.is_stagnant
+                    self._check_stagnation(completed_iteration, iteration_score=iteration_score)
+                    
+                    # Log if stagnation state changed
+                    if was_stagnant_before_check != self.is_stagnant:
+                        if self.stagnation_logger:
+                            self.stagnation_logger.info(
+                                f"STAGNATION_STATE_CHANGED | Iteration {completed_iteration} | "
+                                f"Was stagnant: {was_stagnant_before_check} → Now stagnant: {self.is_stagnant}"
+                            )
+                    
+                    # Check if paradigms need to be cleared (usage limit)
+                    if self.current_paradigms:
+                        max_usage = len(self.current_paradigms) * self.paradigms_uses_per_paradigm
+                        if self.paradigms_used_count >= max_usage:
+                            logger.info(f"Paradigms usage limit reached ({self.paradigms_used_count}/{max_usage}). Clearing paradigms.")
+                            if self.stagnation_logger:
+                                self.stagnation_logger.info(
+                                    f"PARADIGMS_CLEARED | Iteration: {completed_iteration} | "
+                                    f"Used {self.paradigms_used_count} times | "
+                                    f"Max usage: {max_usage} | "
+                                    f"Paradigms cleared: {len(self.current_paradigms)}"
+                                )
+                            # Log which paradigms were cleared
+                            for i, p in enumerate(self.current_paradigms, 1):
+                                if self.stagnation_logger:
+                                    self.stagnation_logger.info(
+                                        f"PARADIGM_CLEARED | Iteration: {completed_iteration} | "
+                                        f"Paradigm {i}/{len(self.current_paradigms)} | "
+                                        f"Idea: {p.get('idea', 'N/A')[:80]}"
+                                    )
+                            self.current_paradigms = []
+                            self.paradigms_used_count = 0
+                            # Reset stagnation state and history for fresh check
+                            # After using paradigms for max iterations, reset stagnation to False
+                            # This allows fresh stagnation detection to trigger again when needed
+                            was_stagnant = self.is_stagnant
+                            self.is_stagnant = False
+                            self.best_score_history = []
+                            logger.info("Paradigms cleared - resetting stagnation state and history for fresh check")
+                            if self.stagnation_logger:
+                                self.stagnation_logger.info(
+                                    f"STAGNATION_HISTORY_RESET | Iteration: {completed_iteration} | "
+                                    f"History cleared for fresh stagnation check"
+                                )
+                                if was_stagnant:
+                                    self.stagnation_logger.info(
+                                        f"STAGNATION_STATE_CHANGED | Iteration: {completed_iteration} | "
+                                        f"Was stagnant: {was_stagnant} → Now stagnant: {self.is_stagnant} | "
+                                        f"Reason: Paradigms usage limit reached"
+                                    )
 
                     # Checkpoint callback
                     # Don't checkpoint at iteration 0 (that's just the initial program)
@@ -667,12 +1186,53 @@ class ProcessParallelController:
                     and next_iteration < total_iterations
                     and not self.shutdown_event.is_set()
                 ):
-                    future = self._submit_iteration(next_iteration, island_id)
-                    if future:
-                        pending_futures[next_iteration] = future
-                        island_pending[island_id].append(next_iteration)
-                        next_iteration += 1
-                        break  # Only submit one iteration per completion to maintain balance
+                    # Multi-sampling when stagnant (clean, simple)
+                    num_samples = 1
+                    if self.is_stagnant and self.current_paradigms:
+                        num_samples = getattr(self.config, 'stagnation_paradigm_samples', 3)
+                    
+                    for _ in range(num_samples):
+                        if next_iteration < total_iterations and len(island_pending[island_id]) < batch_per_island:
+                            # Get paradigm for this iteration (simple sequential use)
+                            # Check: only use if still stagnant
+                            paradigm_for_iteration = None
+                            if self.is_stagnant and self.current_paradigms:
+                                # Use next paradigm in list (simple rotation)
+                                paradigm_index = self.paradigms_used_count % len(self.current_paradigms)
+                                paradigm_for_iteration = self.current_paradigms[paradigm_index]
+                                self.paradigms_used_count += 1
+                                
+                                # Log submission with paradigm (clear and accurate)
+                                logger.info(
+                                    f"🔄 Submitting iteration {next_iteration} with paradigm "
+                                    f"({paradigm_index + 1}/{len(self.current_paradigms)}, "
+                                    f"usage {self.paradigms_used_count}/{len(self.current_paradigms) * self.paradigms_uses_per_paradigm}): "
+                                    f"{paradigm_for_iteration.get('idea', 'N/A')[:60]}"
+                                )
+                                if self.stagnation_logger:
+                                    self.stagnation_logger.info(
+                                        f"PARADIGM_SUBMITTED | Iteration {next_iteration} | "
+                                        f"Paradigm {paradigm_index + 1}/{len(self.current_paradigms)} | "
+                                        f"Usage: {self.paradigms_used_count}/{len(self.current_paradigms) * self.paradigms_uses_per_paradigm} | "
+                                        f"Idea: {paradigm_for_iteration.get('idea', 'N/A')[:80]}"
+                                    )
+                            else:
+                                # Not using paradigm - log why (only if paradigms available but not stagnant)
+                                if self.current_paradigms and not self.is_stagnant:
+                                    if self.stagnation_logger:
+                                        self.stagnation_logger.info(
+                                            f"PARADIGM_NOT_USED | Iteration {next_iteration} | "
+                                            f"Reason: Not stagnant (stagnant={self.is_stagnant}, paradigms_available={len(self.current_paradigms)})"
+                                        )
+                            
+                            future = self._submit_iteration(next_iteration, island_id, paradigm_for_iteration)
+                            if future:
+                                pending_futures[next_iteration] = future
+                                island_pending[island_id].append(next_iteration)
+                                next_iteration += 1
+                        else:
+                            break
+                    break  # Only submit batch per completion to maintain balance
 
         # Handle shutdown
         if self.shutdown_event.is_set():
@@ -691,7 +1251,7 @@ class ProcessParallelController:
         return self.database.get_best_program()
 
     def _submit_iteration(
-        self, iteration: int, island_id: Optional[int] = None
+        self, iteration: int, island_id: Optional[int] = None, paradigm: Optional[Dict[str, Any]] = None
     ) -> Optional[Future]:
         """Submit an iteration to the process pool, optionally pinned to a specific island"""
         try:
@@ -700,14 +1260,71 @@ class ProcessParallelController:
 
             # Use thread-safe sampling that doesn't modify shared state
             # This fixes the race condition from GitHub issue #246
-            parent, inspirations = self.database.sample_from_island(
-                island_id=target_island,
-                num_inspirations=self.config.prompt.num_top_programs
-            )
+            # Check: if paradigm provided but NOT stagnant, skip using paradigm
+            if paradigm and not self.is_stagnant:
+                # Stagnation cleared while paradigms were generating - skip using paradigm
+                logger.info(f"⚠️ Iteration {iteration}: Stagnation cleared - skipping paradigm (was: {paradigm.get('idea', 'N/A')[:60]})")
+                if self.stagnation_logger:
+                    self.stagnation_logger.info(
+                        f"PARADIGM_SKIPPED | Iteration {iteration} | "
+                        f"Reason: Stagnation cleared | "
+                        f"Paradigm idea: {paradigm.get('idea', 'N/A')[:80]}"
+                    )
+                paradigm = None
+            
+            # When stagnant with paradigms, use best program as parent (more direct)
+            if paradigm and self.is_stagnant:
+                # Use best program as parent when applying paradigms
+                best_program = self.database.get_best_program()
+                if best_program:
+                    parent = best_program
+                    # Still sample inspirations normally
+                    _, inspirations = self.database.sample_from_island(
+                        island_id=target_island,
+                        num_inspirations=self.config.prompt.num_top_programs
+                    )
+                else:
+                    # Fallback to normal sampling if no best program
+                    parent, inspirations = self.database.sample_from_island(
+                        island_id=target_island,
+                        num_inspirations=self.config.prompt.num_top_programs
+                    )
+            else:
+                # Normal sampling when not stagnant or no paradigm
+                parent, inspirations = self.database.sample_from_island(
+                    island_id=target_island,
+                    num_inspirations=self.config.prompt.num_top_programs
+                )
 
             # Create database snapshot
             db_snapshot = self._create_database_snapshot()
             db_snapshot["sampling_island"] = target_island  # Mark which island this is for
+            db_snapshot["iteration"] = iteration  # Add iteration number for logging
+            
+            # Simple: use provided paradigm (passed from submission)
+            if paradigm:
+                # Find index of this paradigm in list
+                paradigm_index = 0
+                if self.current_paradigms:
+                    try:
+                        paradigm_index = self.current_paradigms.index(paradigm)
+                    except ValueError:
+                        paradigm_index = 0
+                db_snapshot["paradigm_index"] = paradigm_index
+                db_snapshot["current_paradigms"] = [paradigm]  # Only pass the one being used
+                # CRITICAL: Ensure is_stagnant is True when using paradigms
+                db_snapshot["is_stagnant"] = True
+                # Store paradigm info for this iteration (for logging even after paradigms cleared)
+                # This ensures we can log PARADIGM_COMPLETED even if paradigms are cleared before completion
+                best_program = self.database.get_best_program()
+                best_score_before = best_program.metrics.get('combined_score', safe_numeric_average(best_program.metrics)) if best_program else 0.0
+                self.iteration_paradigm_map[iteration] = {
+                    **paradigm.copy(),
+                    'best_score_before': best_score_before  # Track best score before trying this paradigm
+                }
+            else:
+                db_snapshot["paradigm_index"] = 0
+                db_snapshot["current_paradigms"] = []
 
             # Submit to process pool
             future = self.executor.submit(
