@@ -106,7 +106,7 @@ async def generate_paradigms(
 
 """
     
-    prompt = f"""Analyze this optimization problem and suggest breakthrough ideas that can improve the score.
+    prompt = f"""Analyze this problem and suggest breakthrough ideas that can improve the score.
 
 ## Problem Objective:
 {system_message}
@@ -127,7 +127,7 @@ IMPORTANT: The program above is the CURRENT program that needs to be improved. A
 ## CRITICAL: BEFORE GENERATING IDEAS, YOU MUST COMPLETE THIS ANALYSIS
 
 **WHERE TO FIND INFORMATION:**
-- **Problem Objective section (above)**: Contains the task description and what needs to be optimized (from config.yaml) - THIS IS THE TASK ITSELF
+- **Problem Objective section (above)**: Contains the task description and what needs to be improved or optimized (from config.yaml) - THIS IS THE TASK ITSELF
 - **Evaluator Code section (above)**: Shows how solutions are scored, metrics calculated, constraints checked, and data processed (from evaluator.py)
 - **Current Program section (above)**: Contains the current program implementation that needs improvement
 
@@ -138,7 +138,7 @@ Read the Problem Objective section carefully to understand:
 - What is the goal or objective? (e.g., maximize, minimize, optimize some metric)
 - What are the inputs? (what data/objects are provided)
 - What are the outputs? (what should the solution produce)
-- What needs to be optimized? (what variables/decisions affect the goal)
+- What needs to be improved or optimized? (what variables/decisions affect the goal)
 - What constraints exist? (what conditions must be satisfied)
 
 Understand the task first. Then analyze how it's evaluated.
@@ -158,6 +158,7 @@ From the Evaluator Code section, list:
 - What is the primary metric?
 - What secondary metrics exist?
 - How are they calculated?
+- If variance or standard deviation is penalized in the combined score, the program needs to perform consistently across different scenarios or inputs.
 - How do these metrics relate to the task objective from Step 0?
 
 **STEP 3: Identify constraints from Evaluator Code**
@@ -178,6 +179,7 @@ From the Evaluator Code section, determine:
 - **CRITICAL:** What data does your program receive vs what the evaluator uses for scoring? Check function calls carefully - does the evaluator use different data than what your program received (e.g., `workloads[i+1]` when program received `workloads[i]`, or `test_data` when program received `train_data`)? For load balancing/allocation problems, allocation-focused techniques (numpy.percentile, numpy.argpartition, scipy.optimize.linprog, scipy.optimize.linear_sum_assignment) often work better than forecasting approaches.
 - **CRITICAL:** How are metrics computed across components? Look for loops, aggregations, and how multiple components (layers, instances, dimensions) are combined in the final score. Are metrics computed independently per component then aggregated, or jointly across all components? This determines whether to optimize components independently or together.
 - Do instances depend on previous instances (sequential dependencies)?
+- **CRITICAL:** If the evaluator processes items in a sequence and the score depends on the order, analyze WHY order matters: What creates dependencies between items? (conflicts, constraints, precedence rules). Can items execute in parallel if they don't conflict? This reveals the dependency structure (graph/DAG) that determines optimal ordering.
 - What are the decision variables (what you're optimizing from Step 0)?
   * Are they DISCRETE (assignments, selections, discrete choices, integers)?
   * Are they CONTINUOUS (real-valued optimization, function minimization)?
@@ -190,36 +192,59 @@ Based on your understanding of the task (Step 0) and analysis of the Evaluator C
   * Sequential processing → per-instance dynamic approaches (NOT static global optimization)
   * Global processing → global optimization approaches
 - What approach matches the problem type?
-  * Discrete variables → discrete heuristics (greedy, local search, swaps). **CRITICAL:** Do NOT use scipy.optimize functions - they break constraints.
-  * Continuous variables with constraints → **ONLY scipy.optimize.minimize** with constraint-handling methods. **CRITICAL:** Do NOT use geometric structures, analytical solutions, or greedy placement - they cannot satisfy constraints.
+  * **If Step 4 found dependencies/constraints between decisions (discrete with dependencies - CHECK THIS FIRST):** analyze ALL dependencies upfront (not greedy/myopic), build explicit dependency graph/DAG from conflict/constraint analysis, use topological sort (e.g., scipy.sparse.csgraph.topological_sort) to respect dependencies, and minimize critical path (longest dependency chain) through the graph. This is the PRIMARY approach when order matters due to dependencies.
+  * Discrete variables (without dependencies) → discrete heuristics (greedy, local search, swaps), scipy.optimize.linprog for linear assignment/constraints, scipy.optimize.linear_sum_assignment for one-to-one assignment, or numpy.percentile for robust allocation/load balancing. **CRITICAL:** Do NOT use scipy.optimize.minimize for discrete problems - it breaks constraints. However, scipy.optimize.linprog IS allowed for discrete assignment problems with linear constraints. **Note:** If order matters, check for dependencies first (see above).
+  * Continuous variables with constraints → **PREFER scipy.optimize.minimize** with constraint-handling methods (optimizes all variables together, most reliable). **Alternative approaches (if done correctly):** Geometric approaches (e.g., scipy.spatial.Voronoi, scipy.spatial.cKDTree) or reformulations (e.g., fix centers deterministically, then optimize radii with scipy.optimize.linprog) can work. **CRITICAL:** Do NOT use multi-stage optimization - do NOT call one function then optimize its output. Deterministic setup code (e.g., placing centers, computing geometry) followed by a single optimization call (e.g., linprog, minimize) is allowed.
   * Continuous variables without constraints → scipy.optimize.minimize, geometric structures, or spatial queries are all valid options.
 - Both dimensions must be considered: match both processing pattern AND problem type
 - The approach must solve the task from Step 0 effectively
 
-**STEP 6: Identify optimization opportunities**
+**STEP 6: Identify improvement opportunities**
 
 Based on your task understanding (Step 0) and analysis (Steps 1-5):
 - What would increase each metric (from Step 2) and achieve the task goal (from Step 0)?
 - What would satisfy constraints better (from Step 3) while meeting task requirements (from Step 0)?
-- What standard library techniques apply to this problem type and task?
-- Standard scientific libraries (numpy, scipy.*, etc.) are available
+- **CRITICAL:** Based on Step 4 analysis: If metrics are computed jointly across components, optimize all components together, not independently. If the evaluator uses different data than what your program receives, consider whether better allocation algorithms can improve the score without forecasting. Forecasting is complex and error-prone - prioritize simple, reliable allocation improvements first.
+- **CRITICAL:** Review the Current Program section - if it uses graph/network structures (e.g., NetworkX, graph algorithms, nodes/edges), consider graph-based optimization approaches that exploit the graph structure effectively. If Current Program doesn't use graph structures, ignore this guidance.
+- **CRITICAL:** If the evaluator reveals dependency/conflict structure through sequential processing (from Step 4 analysis): analyze all conflicts/dependencies upfront (not greedy/myopic), build dependency graph from conflict analysis, find critical path (longest dependency chain), and order items to minimize dependency chain length while exploiting parallelism (group non-conflicting items that can execute simultaneously). For sophisticated global ordering problems, consider pairwise preference analysis (evaluate cost([i,j]) vs cost([j,i]) for all pairs) and spectral ranking (numpy.linalg.eig on preference matrix to extract global ordering via top eigenvector, then argsort to get initial permutation) - these are effective but not required for all dependency problems.
+- **CRITICAL:** If the problem involves broadcasting/multicasting from a single source to multiple destinations (from Step 0 and Step 4 analysis), and the evaluator measures aggregate cost across destinations while the Current Program uses graph structures: this is a multicast/broadcast problem. See the "Proven effective techniques" section below for specific graph-based multicast approaches. This guidance only applies to multicast/broadcast problems with graph structures - ignore for other problem types.
+- If the evaluator measures repair quality or compares outputs to ground truth, and the problem involves structural relationships or constraints (e.g., symmetry, conservation, consistency), use these relationships to detect violations and infer correct values from consistent parts of the data.
+- What library techniques apply to this problem type and task? Check the Current Program section for available libraries, or use standard scientific libraries (numpy, scipy.*, pandas) if Current Program doesn't use specific libraries.
 
 ## Task
 
 Generate 2-3 breakthrough ideas of DIFFERENT TYPES that can improve the score.
 
 **IMPORTANT: Consider proven effective techniques:**
-- For continuous optimization with constraints: scipy.optimize.minimize with constraint-handling methods to solve the problem directly. Key: optimize all variables together, multiple initial guesses, feasible starting point, flat array structure, clear constraint formulation. **Note:** Use `minimize` to solve the problem itself, NOT to tune parameters for another function.
+- **If the evaluator measures repair quality or compares outputs to ground truth (CRITICAL - CHECK THIS FIRST):** For repair problems (NOT optimization problems), use heuristic/rule-based repair using structural relationships and invariants. **HOW TO IDENTIFY:** If the evaluator contains functions like `calculate_*_repair_quality`, `calculate_*_repair_accuracy`, `calculate_status_repair_quality`, or compares outputs to `ground_truth`, this is a repair problem. **REPAIR APPROACH:** **CRITICAL: Each repair paradigm MUST include ALL three steps:** (1) **DETECT violations** by checking structural relationships/invariants (e.g., symmetry, conservation, consistency) against thresholds. (2) **CORRECT violations** using simple heuristics (e.g., averaging, copying, zeroing, proportional scaling) based on structural relationships. (3) **CALCULATE confidence** from agreement between signals/measurements (high when signals agree, low when they conflict). **A paradigm that only does one step (e.g., only confidence or only detection) is INCOMPLETE and cannot be implemented standalone.** **CRITICAL PROHIBITION:** Do NOT use ANY optimization functions for repair problems - they over-constrain, fail, and cause regression. This includes: scipy.optimize.minimize, scipy.optimize.least_squares, scipy.optimize.linprog, scipy.optimize.nnls, scipy.sparse.linalg.spsolve, numpy.linalg.lstsq, numpy.linalg.solve, or ANY other optimization/least-squares solver. Repair = detect violations + fix with heuristics, NOT optimization. This is the PRIMARY approach for repair problems.
+- **If your Step 4 analysis found dependencies/conflicts between decisions (CRITICAL - CHECK THIS):** For problems where order matters due to dependencies/conflicts, if the evaluator processes items sequentially and score depends on order, this indicates dependencies exist. Analyze dependency structure from evaluator logic, build dependency graph/DAG from conflict/constraint analysis, use topological sort with critical path optimization (e.g., scipy.sparse.csgraph.topological_sort), and exploit parallelism by grouping non-conflicting items that can execute simultaneously. For sophisticated global ordering problems, consider pairwise preference ranking (evaluate all pairs [i,j] vs [j,i] to build preference matrix) and spectral ranking (numpy.linalg.eig or scipy.sparse.linalg.eigs on preference matrix to get global ordering signal via top eigenvector, then argsort to get permutation) - these are effective but not required for all dependency problems. This is the PRIMARY approach for dependency-based ordering problems.
+- **If the problem involves broadcasting/multicasting from a single source to multiple destinations (CRITICAL - CHECK THIS):** For multicast/broadcast problems where the evaluator measures aggregate cost across destinations and the Current Program uses graph structures (NetworkX), use graph-based multicast approaches: networkx.algorithms.approximation.steinertree.steiner_tree to find shared multicast trees that minimize aggregate cost by maximizing edge reuse. **CRITICAL:** After building the steiner tree, use shortest_simple_paths on the TREE subgraph (not the original graph) to find alternative paths - this preserves edge sharing. Only fallback to the original graph if the tree fails. Alternative approaches: networkx.algorithms.flow.min_cost_flow/network_simplex for global minimum-cost flow optimization. **IMPORTANT:** If previous attempts with scipy.optimize.linprog failed for this problem type (check feedback), avoid linprog and use the graph-based approaches above instead. This guidance only applies to multicast/broadcast problems with graph structures - ignore for other problem types (e.g., continuous optimization problems like circle packing still use scipy.optimize.minimize).
+- For continuous optimization with constraints: **PREFER scipy.optimize.minimize** with constraint-handling methods to solve the problem directly (optimizes all variables together, most reliable). Key: optimize all variables together, multiple initial guesses, feasible starting point, flat array structure, clear constraint formulation. **Alternative approaches:** Geometric approaches (e.g., scipy.spatial.Voronoi for packing problems) or reformulations (e.g., fix some variables deterministically, then optimize remaining variables with scipy.optimize.linprog) can work. **CRITICAL:** Do NOT use multi-stage optimization - do NOT call one function then optimize its output. Deterministic setup code (e.g., placing centers, computing geometry) followed by a single optimization call (e.g., linprog, minimize) is allowed. **Note:** Use `minimize` to solve the problem itself, NOT to tune parameters for another function.
 - For robust filtering/noise reduction: use methods that handle outliers better than mean-based (e.g., median or percentile-based statistics, not simple averages). Use filtering functions directly (e.g., scipy.signal.medfilt) - do NOT use scipy.optimize.minimize to tune filter parameters.
 - For performance-critical operations: numpy vectorization (broadcasting, vectorized operations) instead of Python loops
-- For sequential/streaming/query data: per-instance processing with efficient data structures (numpy arrays, pandas operations, vectorized operations), avoid global state dependencies
-- For discrete assignment problems: greedy heuristics, local search, or scipy.optimize.linprog for linear constraints. **CRITICAL:** Do NOT use scipy.optimize.minimize - it breaks constraints.
-- For discrete optimization with objectives: evaluate full objective after each choice (consider future state, not just immediate effect). Then refine with local improvements (swaps/moves). Use numpy/scipy for efficiency.
+- For sequential/streaming/query data: per-instance processing with efficient data structures (numpy arrays, pandas operations, vectorized operations), avoid global state dependencies. **CRITICAL:** For simple ordering/sequencing problems (e.g., column ordering, row ordering), prefer simple sorting/argsort operations (numpy.argsort, pandas operations) over complex graph algorithms (TSP, shortest path). Complex graph algorithms are only appropriate when the problem structure explicitly requires graph-based optimization (e.g., network routing, dependency graphs with cycles).
+- For discrete assignment problems (without dependencies): greedy heuristics, local search, scipy.optimize.linprog for linear constraints, or scipy.optimize.linear_sum_assignment for one-to-one assignment (Hungarian algorithm). For load balancing/allocation problems where you need to distribute items across slots to minimize maximum load: consider numpy.percentile for robust threshold-based allocation, scipy.optimize.linprog for LP relaxation minimizing max load, or scipy.optimize.linear_sum_assignment for optimal one-to-one slot assignment. **CRITICAL:** Do NOT use scipy.optimize.minimize - it breaks constraints. **Note:** If order matters due to dependencies, use dependency graph approach above instead.
+- For discrete optimization with objectives: evaluate the PROSPECTIVE objective (future state after placement, not just current state) after each choice. For MAX/MIN objectives (e.g., minimize max KVPR, minimize makespan), evaluate the MAX/MIN across all components after each placement. **CRITICAL:** For non-linear objectives (e.g., ratios like KVPR = numerator/denominator), evaluate the FULL ratio directly (numerator/denominator), NOT just the numerator. Do NOT use linear programming (scipy.optimize.linprog) as a proxy for ratio objectives - linear proxies optimize only the numerator and miss the actual ratio optimization. Use direct ratio evaluation: compute the actual ratio after each placement and choose the placement that minimizes/maximizes the ratio directly. Then refine with local improvements (swaps/moves).
+
+**LIBRARIES TO USE:**
+- Check the Current Program section above - you may use any libraries that are already imported/used there ✅
+- If Current Program doesn't use specific libraries, use standard scientific libraries: numpy, scipy.*, pandas (if DataFrames are used) ✅
+- Available scipy.* submodules include: optimization (minimize with constraint-handling methods, linprog), spatial algorithms, signal processing, statistical functions, and others
+- Choose libraries based on your analysis of the problem structure and task requirements
+- **Effective techniques to consider:**
+  * scipy.optimize.minimize with constraint-handling methods for constrained continuous optimization
+  * scipy.signal filtering and numpy statistical functions (median/percentile-based) for robust filtering
+  * numpy vectorization and linear algebra operations (einsum, matrix operations) for performance-critical operations
+  * scipy.optimize.linprog for linear programming
+  * scipy.optimize.linear_sum_assignment for one-to-one assignment problems (Hungarian algorithm)
+  * numpy.percentile for robust threshold-based allocation and load balancing
+- STRICTLY AVOID: DEAP, genetic algorithm libraries, domain-specific complex libraries, custom research algorithms, or any library requiring `pip install` beyond what's already in Current Program ❌
+- **IMPORTANT:** Check the Current Program section first - if it already uses pytorch, tensorflow, scikit-learn, or other ML libraries, you MAY use them. Otherwise, prefer standard scientific libraries (numpy, scipy.*, pandas). Do NOT suggest libraries that require additional installation beyond what's already available in Current Program.
 
 **GUIDANCE FOR EFFECTIVE IDEAS:**
 - Prefer straightforward approaches that can be implemented clearly and correctly
 - Prefer single-function library calls over multi-stage custom algorithms
-- **CRITICAL: MULTI-STAGE IS FORBIDDEN** - Use ONE single function call only. Do NOT call one function then process its output with another.
+- **CRITICAL: MULTI-STAGE OPTIMIZATION IS FORBIDDEN** - Do NOT call one function then optimize its output. Deterministic setup code (e.g., placing centers, computing geometry) followed by a single optimization call (e.g., linprog, minimize) is allowed. What's forbidden: calling a function (e.g., Voronoi, filter) then using optimization (e.g., minimize) to tune or optimize that function's output.
 - **CRITICAL: scipy.optimize.minimize usage rules:**
   * ✅ CORRECT: Use `scipy.optimize.minimize` to solve the problem directly (e.g., optimize circle positions, minimize objective function) - this IS the solution
   * ❌ WRONG: Do NOT use `scipy.optimize.minimize` for hyperparameter tuning, offline optimization, or to find parameters for another function - this is multi-stage
@@ -230,13 +255,13 @@ Generate 2-3 breakthrough ideas of DIFFERENT TYPES that can improve the score.
 - Avoid unnecessary complexity - focus on what directly improves the score
 - **CRITICAL: Match approach to problem structure (from Steps 4-5):**
   * Match both processing pattern (sequential/global) AND problem type (discrete/continuous)
-  * **FOR CONTINUOUS WITH CONSTRAINTS:** ONLY scipy.optimize.minimize to solve the problem directly - do NOT use geometric structures, analytical solutions, or greedy placement
-  * **FOR DISCRETE PROBLEMS:** ONLY discrete heuristics - do NOT use scipy.optimize functions
-  * **FOR DATA PROCESSING:** Single function calls only (e.g., scipy.signal.* filters) - do NOT use scipy.optimize.minimize for hyperparameter tuning or to optimize output signals directly
+  * **FOR CONTINUOUS WITH CONSTRAINTS:** PREFER scipy.optimize.minimize to solve the problem directly (optimizes all variables together, most reliable). Alternative approaches (geometric structures like scipy.spatial.Voronoi, or reformulations like fixing some variables and optimizing others with linprog) can work. **CRITICAL:** Do NOT use multi-stage optimization - do NOT call one function then optimize its output. Deterministic setup code (e.g., placing centers, computing geometry) followed by a single optimization call (e.g., linprog, minimize) is allowed.
+  * **FOR DISCRETE PROBLEMS:** Use discrete heuristics (greedy, local search), scipy.optimize.linprog for linear assignment/constraints, scipy.optimize.linear_sum_assignment for one-to-one assignment, or numpy.percentile for robust allocation/load balancing. Do NOT use scipy.optimize.minimize - it breaks constraints.
+  * **FOR DATA PROCESSING:** **CRITICAL:** Use a single scipy.signal.* function directly (e.g., scipy.signal.savgol_filter, scipy.signal.wiener, scipy.signal.medfilt), OR sequential filtering (preprocessing + filtering) if it's standard signal processing (e.g., medfilt then filtfilt for outlier removal followed by zero-phase filtering). **What's FORBIDDEN:** Multi-stage OPTIMIZATION - do NOT call a function then use scipy.optimize.minimize to tune or optimize that function's output. Do NOT use scipy.optimize.minimize for hyperparameter tuning or to optimize output signals directly.
 - Review the Current Program section. Check if the current approach matches the processing pattern and problem type you identified.
 - If it matches: refine it. If not: replace it.
 - Consider methods that identify structural patterns or boundaries in data. Process each segment appropriately instead of uniform processing.
-- When reviewing successful ideas, analyze what TYPE of approach worked and consider similar patterns
+- When reviewing successful ideas, analyze what TYPE of approach worked and consider similar patterns. **CRITICAL:** If breakthrough patterns are known (e.g., from best_program.py or successful runs), prioritize approaches that match these proven patterns. Breakthrough patterns have demonstrated significant gains - matching them increases the likelihood of achieving similar breakthroughs.
 
 **DIVERSITY REQUIREMENT**
 
@@ -251,41 +276,20 @@ Each idea must:
 - Use DIFFERENT libraries/techniques than failed attempts
 - Target DIFFERENT metrics/aspects from the evaluator
 - Be independently implementable
-- Prefer straightforward implementations (different ≠ more complex)
+- Prefer clear implementations (different ≠ more complex -  algorithms are welcome if they are clearly implementable)
 
 **BE SPECIFIC AND ACTIONABLE**
 
-Your ideas must be implementation-focused:
+Your ideas must be implementation-focused and concise:
 - Not vague: "Try optimization" ❌
 - But specific: "Use [STANDARD_LIBRARY].[FUNCTION] with [METHOD] method" ✅
 - Include exact library names, function names, methods, parameters
-- Provide step-by-step implementation guidance
-- Include exact code structure and syntax where helpful
-
-**Keep implementation concise**
+- Provide step-by-step and clear implementation guide
+- Include exact code structure, function calls, constraints, and syntax where helpful
 - Focus on core logic that implements the idea correctly
-- Avoid verbose implementations
-- Keep code clean and well-structured
-
-**STANDARD LIBRARIES ONLY:**
-- ONLY use libraries that come with Python's standard scientific stack: numpy, scipy.*, pandas (if DataFrames are used) ✅
-- These are STANDARD and available in any Python scientific environment
-- Available scipy.* submodules include: optimization (minimize with constraint-handling methods, linprog), spatial algorithms, signal processing, statistical functions, and others
-- Choose libraries based on your analysis of the problem structure and task requirements
-- **Effective techniques to consider:**
-  * scipy.optimize.minimize with constraint-handling methods for constrained continuous optimization
-  * scipy.signal filtering and numpy statistical functions (median/percentile-based) for robust filtering
-  * numpy vectorization for performance-critical operations
-  * scipy.optimize.linprog for linear programming
-- STRICTLY AVOID: DEAP, genetic algorithm libraries, machine learning libraries (scikit-learn, tensorflow, pytorch), domain-specific complex libraries, custom research algorithms, or any library requiring `pip install` beyond numpy/scipy ❌
-- These are the ONLY standard scientific libraries guaranteed to be available. Do NOT suggest any other libraries.
-
-Each idea should:
-- Include exact library names, methods, parameters
-- Provide step-by-step implementation guide
+- Avoid verbose implementations - keep code clean and well-structured
 - Target improving metrics from evaluator analysis
 - Be implementable correctly with minimal custom logic
-- Include exact code structure, function calls, constraints
 - Handle edge cases and avoid errors/warnings
 
 ## Example of Good Paradigm Structure (for reference):
@@ -307,7 +311,7 @@ This example shows the structure needed. Placeholders like [METRIC_FROM_EVALUATO
 Return a JSON array. Each idea should have:
 - `idea`: Clear, direct idea with library/technique name (e.g., "Use scipy.optimize.minimize with [METHOD]" or "Use scipy.[SUBMODULE].[FUNCTION]")
 - `description`: Detailed implementation guide (5-10 sentences) with exact library names, methods, code structure, function calls, parameters
-- `what_to_optimize`: What metrics/areas to focus on (from evaluator analysis)
+- `what_to_optimize`: What metrics/areas to focus on to improve the score (from evaluator analysis)
 - `cautions`: Important implementation details to watch out for
 - `approach_type`: **CRITICAL:** Must be exact "[LIBRARY].[FUNCTION]" format (e.g., "scipy.optimize.minimize", "scipy.signal.medfilt", "numpy.argsort"). **DO NOT use "Other"** - use exact library function name. This is used for tracking.
 
@@ -489,4 +493,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
