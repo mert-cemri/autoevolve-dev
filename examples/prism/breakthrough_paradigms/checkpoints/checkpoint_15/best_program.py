@@ -4,175 +4,83 @@ GPU_MEM_SIZE = 80 # GB
 
 def compute_model_placement(gpu_num, models):
     """
-    Place models to minimize the resulting max KVPR while fitting memory.
-    Implements a greedy baseline followed by discrete local search with
-    single moves and pairwise swaps to reduce the global maximum KVPR.
+    Compute a model placement that minimizes the maximum KVPR across all GPUs.
+
+    Multi-start randomized greedy:
+    - Try a deterministic strong baseline order (by r/s then size).
+    - Then run multiple random restarts where model order is np.random.permutation.
+    - For a given order, place each model to the GPU that minimizes the resulting max KVPR.
+    - Keep the placement with the lowest final max KVPR.
     """
-    EPS = 1e-9
-    M = GPU_MEM_SIZE
-    if gpu_num <= 0:
-        return {}
+    import numpy as np
 
-    # Greedy initialization: prioritize models with highest standalone KVPR impact
-    sorted_models = sorted(
-        models,
-        key=lambda m: (m.req_rate / m.slo) / max(M - m.model_size, 1e-9),
-        reverse=True,
-    )
-    placement = {i: [] for i in range(gpu_num)}
-    mem = [M] * gpu_num                 # remaining memory
-    load = [0.0] * gpu_num              # sum(req_rate/slo) per GPU
+    n = len(models)
+    if gpu_num <= 0 or n == 0:
+        return {i: [] for i in range(max(gpu_num, 0))}
 
-    for m in sorted_models:
-        a = m.req_rate / m.slo
-        # Current per-GPU KVPR snapshot
-        cur = [(load[i] / (mem[i] if mem[i] > EPS else EPS)) for i in range(gpu_num)]
-        best = None
-        best_val = float("inf")
+    # Deterministic greedy placer for a given model index order
+    def place_by_order(order_idx):
+        placement = {gid: [] for gid in range(gpu_num)}
+        mem = [GPU_MEM_SIZE for _ in range(gpu_num)]
+        load = [0.0 for _ in range(gpu_num)]
 
-        for i in range(gpu_num):
-            if m.model_size <= mem[i] and mem[i] > 0:
-                den = mem[i] - m.model_size
-                new_k = (load[i] + a) / (den if den > EPS else EPS)
-                # global max if placed on i
-                mo = 0.0
-                for j in range(gpu_num):
-                    if j == i:
-                        continue
-                    if cur[j] > mo:
-                        mo = cur[j]
-                cand = new_k if new_k > mo else mo
-                if cand < best_val:
-                    best_val = cand
-                    best = i
+        for idx in order_idx:
+            model = models[idx]
+            w = model.req_rate / model.slo
+            size = model.model_size
+            cur_ratio = [(load[g] / mem[g]) if mem[g] > 0 else float('inf') for g in range(gpu_num)]
 
-        if best is None:
-            raise ValueError(
-                f"Unable to place model of size {m.model_size} GB on any GPU. Remaining per-GPU memory: {mem}"
-            )
+            best_idx = None
+            best_obj = float('inf')
+            best_mem_left = -1.0
 
-        placement[best].append(m)
-        load[best] += a
-        mem[best] -= m.model_size
+            for g in range(gpu_num):
+                if size <= mem[g]:
+                    new_mem = mem[g] - size
+                    new_ratio_g = (load[g] + w) / new_mem if new_mem > 0 else float('inf')
+                    other_max = max(cur_ratio[j] for j in range(gpu_num) if j != g) if gpu_num > 1 else 0.0
+                    candidate = new_ratio_g if new_ratio_g > other_max else other_max
 
-    # Local search: discrete improvements via moves and pairwise swaps (minimize max KVPR)
-    def kvpr_idx(i, l_arr, m_arr):
-        return l_arr[i] / (m_arr[i] if m_arr[i] > EPS else EPS)
+                    if candidate < best_obj or (candidate == best_obj and new_mem > best_mem_left):
+                        best_obj = candidate
+                        best_idx = g
+                        best_mem_left = new_mem
 
-    def global_max_kvpr(l_arr, m_arr):
-        mx = 0.0
-        for i in range(gpu_num):
-            k = kvpr_idx(i, l_arr, m_arr)
-            if k > mx:
-                mx = k
-        return mx
+            if best_idx is None:
+                return None, float('inf')
 
-    current_max = global_max_kvpr(load, mem)
-    max_iters = 50
+            placement[best_idx].append(model)
+            load[best_idx] += w
+            mem[best_idx] -= size
 
-    for _ in range(max_iters):
-        improved = False
+        # Compute final max KVPR
+        max_kvpr = 0.0
+        for g in range(gpu_num):
+            den = mem[g]
+            kv = float('inf') if den <= 0 else (load[g] / den)
+            if kv > max_kvpr:
+                max_kvpr = kv
+        return placement, max_kvpr
 
-        # Prioritize GPUs with higher KVPR to move/swap from the most pressured ones
-        order = sorted(range(gpu_num), key=lambda i: kvpr_idx(i, load, mem), reverse=True)
+    # Baseline order: by r/s then size (desc)
+    base_order = sorted(range(n), key=lambda i: (models[i].req_rate / models[i].slo, models[i].model_size), reverse=True)
 
-        for g1 in order:
-            if not placement[g1]:
-                continue
+    best_place, best_obj = place_by_order(base_order)
 
-            # Iterate over a copy to avoid iterator invalidation on mutations
-            for m in list(placement[g1]):
-                a = m.req_rate / m.slo
-                s = m.model_size
+    # Random restarts with numpy.random.permutation
+    np.random.seed(0)  # reproducible exploration
+    restarts = 32
+    for _ in range(restarts):
+        order = np.random.permutation(n)
+        candidate_place, obj = place_by_order(order)
+        if candidate_place is not None and (best_place is None or obj < best_obj):
+            best_place, best_obj = candidate_place, obj
 
-                # Try moving m to another GPU
-                for g2 in range(gpu_num):
-                    if g2 == g1:
-                        continue
-                    if s <= mem[g2]:
-                        # projected states for g1 and g2
-                        l1 = load[g1] - a
-                        m1 = mem[g1] + s
-                        l2 = load[g2] + a
-                        m2 = mem[g2] - s
+    if best_place is None:
+        # Fallback: raise a clear error consistent with memory constraint
+        raise ValueError("Unable to place all models within GPU memory constraints.")
 
-                        # compute new global max KVPR
-                        new_max = 0.0
-                        for i in range(gpu_num):
-                            if i == g1:
-                                k = l1 / (m1 if m1 > EPS else EPS)
-                            elif i == g2:
-                                k = l2 / (m2 if m2 > EPS else EPS)
-                            else:
-                                k = load[i] / (mem[i] if mem[i] > EPS else EPS)
-                            if k > new_max:
-                                new_max = k
-
-                        if new_max + 1e-12 < current_max:
-                            # apply move
-                            placement[g1].remove(m)
-                            placement[g2].append(m)
-                            load[g1], mem[g1] = l1, m1
-                            load[g2], mem[g2] = l2, m2
-                            current_max = new_max
-                            improved = True
-                            break  # restart search after improvement
-                if improved:
-                    break
-
-                # Try pairwise swaps: swap m on g1 with n on g2
-                best_swap = None
-                best_swap_max = current_max
-                for g2 in range(gpu_num):
-                    if g2 == g1 or not placement[g2]:
-                        continue
-                    for n in placement[g2]:
-                        b = n.req_rate / n.slo
-                        t = n.model_size
-                        # Memory feasibility after swap
-                        new_mem_g1 = mem[g1] + s - t
-                        new_mem_g2 = mem[g2] + t - s
-                        if new_mem_g1 < 0 or new_mem_g2 < 0:
-                            continue
-
-                        l1 = load[g1] - a + b
-                        l2 = load[g2] - b + a
-
-                        new_max = 0.0
-                        for i in range(gpu_num):
-                            if i == g1:
-                                k = l1 / (new_mem_g1 if new_mem_g1 > EPS else EPS)
-                            elif i == g2:
-                                k = l2 / (new_mem_g2 if new_mem_g2 > EPS else EPS)
-                            else:
-                                k = load[i] / (mem[i] if mem[i] > EPS else EPS)
-                            if k > new_max:
-                                new_max = k
-
-                        if new_max + 1e-12 < best_swap_max:
-                            best_swap_max = new_max
-                            best_swap = (g2, n, l1, l2, new_mem_g1, new_mem_g2)
-
-                if best_swap is not None:
-                    g2, n, l1, l2, new_mem_g1, new_mem_g2 = best_swap
-                    # apply swap
-                    placement[g1].remove(m)
-                    placement[g2].remove(n)
-                    placement[g1].append(n)
-                    placement[g2].append(m)
-                    load[g1], mem[g1] = l1, new_mem_g1
-                    load[g2], mem[g2] = l2, new_mem_g2
-                    current_max = best_swap_max
-                    improved = True
-                    break
-
-            if improved:
-                break
-
-        if not improved:
-            break
-
-    return placement
+    return best_place
 
 # EVOLVE-BLOCK-END
 

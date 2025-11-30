@@ -1,0 +1,15 @@
+{
+  "id": "21c47c57-f41c-43a0-b48a-a2f3f10ad8d6",
+  "generation": 4,
+  "iteration": 47,
+  "timestamp": 1764438620.821511,
+  "parent_id": "81700f9c-222d-4c72-934c-932f523601eb",
+  "metrics": {
+    "max_kvpr": 25.233211418294864,
+    "execution_time": 0.0002857112884521484,
+    "success_rate": 1.0,
+    "combined_score": 26.233211418294864
+  },
+  "language": "python",
+  "saved_at": 1764440159.729912
+}

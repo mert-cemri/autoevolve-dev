@@ -71,31 +71,11 @@ async def generate_paradigms(
         program_label = "Current Initial Program"
     
     # Build simple, clean prompt focused on breakthrough insights
-    # Add previously tried ideas section if available
+    # Add previously tried ideas section if available (already formatted with approach types from process_parallel.py)
     previously_tried_section = ""
     if previously_tried_ideas and len(previously_tried_ideas) > 0:
-        # Separate successful and failed ideas for clarity
-        successful = [idea for idea in previously_tried_ideas if idea.startswith("SUCCESS:")]
-        failed = [idea for idea in previously_tried_ideas if idea.startswith("FAILED:")]
-        unclear = [idea for idea in previously_tried_ideas if idea.startswith("UNCLEAR:")]
-        
-        previously_tried_section = f"""
-## CRITICAL: Previously Tried Ideas - CHECK THIS FIRST
-
-**IMPORTANT:** Before generating new ideas, carefully review what was already tried. Do NOT suggest ideas that use the same libraries, functions, or approaches as failed attempts.
-
-### Successful Ideas (worked - note what made them effective):
-{chr(10).join(f"- {idea}" for idea in successful) if successful else "- None"}
-
-### Failed Ideas (avoid similar approaches - these did not help):
-{chr(10).join(f"- {idea}" for idea in failed) if failed else "- None"}
-
-### Unclear Results (no clear improvement):
-{chr(10).join(f"- {idea}" for idea in unclear) if unclear else "- None"}
-
-**CRITICAL REQUIREMENT:** Your new ideas must use DIFFERENT libraries, functions, or techniques than the failed attempts listed above. If an idea uses the same core library/function as a failed attempt, it is NOT acceptable - suggest something genuinely different instead.
-
-"""
+        # previously_tried_ideas is already formatted as a list of strings with approach type grouping
+        previously_tried_section = "\n".join(previously_tried_ideas) + "\n"
     
     prompt = f"""Analyze this optimization problem and suggest breakthrough ideas that can improve the score.
 
@@ -114,175 +94,62 @@ async def generate_paradigms(
 
 IMPORTANT: The program above is the CURRENT program that needs to be improved. Analyze it carefully and suggest breakthrough ideas to improve it.
 
-{previously_tried_section}## CRITICAL: BEFORE GENERATING IDEAS, YOU MUST COMPLETE THIS ANALYSIS
+{previously_tried_section}**TASK: Generate breakthrough ideas to escape stagnancy**
 
-**WHERE TO FIND INFORMATION:**
-- **Problem Objective section (above)**: Contains the task description and what needs to be optimized (from config.yaml) - THIS IS THE TASK ITSELF
-- **Evaluator Code section (above)**: Contains how solutions are scored, what metrics are calculated, what constraints are checked, and how data is processed (from evaluator.py)
-- **Current Program section (above)**: Contains the current program implementation that needs improvement
+**PARAMOUNT GOALS:**
+1. **CORRECTNESS IS CRITICAL** - The suggested approach must be correct, implementable, and work properly. Incorrect implementations lead to score 0.
+2. **SCORE IMPROVEMENT IS PARAMOUNT** - Achieve SIGNIFICANT score improvements. Every suggestion must substantially increase the score.
 
-**STEP 0: Understand the TASK (MOST IMPORTANT - DO THIS FIRST)**
-Read the Problem Objective section carefully to understand:
-- What is the problem asking you to do?
-- What is the goal or objective? (e.g., maximize, minimize, optimize some metric)
-- What are the inputs? (what data/objects are provided)
-- What are the outputs? (what should the solution produce)
-- What needs to be optimized? (what variables/decisions affect the goal)
-- What constraints exist? (what conditions must be satisfied)
+Think creatively and deeply - what simple library function could dramatically improve the score? Use your knowledge of standard libraries (numpy, scipy.*, pandas) to suggest the most effective approaches. Aim for real breakthroughs, not small tweaks.
 
-This understanding of WHAT the task is asking for is the foundation - you must understand the task before analyzing how it's evaluated.
+## ⚠️ CRITICAL RULES ⚠️
 
-**STEP 1: Analyze the Evaluator Code section**
-Read the evaluator code line by line to understand:
-- How solutions are scored (what metrics are computed and how)
-- What constraints must be satisfied
-- How instances/data are processed (sequentially or globally)
-- How the task understanding from Step 0 maps to the evaluation
+**FORBIDDEN:**
+- **DISCRETE problems (output is dict/list/set or discrete assignments):** ALL scipy.optimize functions are FORBIDDEN - this includes scipy.optimize.minimize (any method), scipy.optimize.linprog, scipy.optimize.differential_evolution, scipy.optimize.dual_annealing, scipy.optimize.basinhopping, and ANY other scipy.optimize function. Even with rounding/relaxation, these break constraints and fail. Use ONLY discrete heuristics (greedy, local search, linear_sum_assignment, clustering).
+- **DATA PROCESSING (transform input→output):** scipy.optimize.minimize to tune parameters (multi-stage - DO NOT DO THIS)
+- **ABSOLUTELY FORBIDDEN - MULTI-STAGE:** Any approach that calls one function then processes its output with another. Examples: "iirfilter then sosfiltfilt", "design filter then apply", "optimize parameters then use in function". You MUST use ONE single function call only. If you need to combine functions, it's FORBIDDEN.
 
-**STEP 2: Identify metrics from Evaluator Code**
-From the Evaluator Code section, list:
-- What metrics are computed? (e.g., combined_score, accuracy, performance, etc.)
-- What is the primary metric?
-- What secondary metrics exist?
-- How are they calculated?
-- How do these metrics relate to the task objective from Step 0?
+**ALLOWED:**
+- **DISCRETE** (dict/list/set or discrete assignments): Discrete heuristics (greedy, local search, linear_sum_assignment, clustering)
+- **CONTINUOUS** (arrays of numbers):
+  - **IF CONSTRAINED:** scipy.optimize.minimize is REQUIRED. Geometric structures (scipy.spatial.*) or spatial queries (scipy.spatial.cKDTree) CANNOT satisfy constraints while optimizing. Use methods that handle both equality and inequality constraints (e.g., SLSQP, trust-constr).
+  - **IF UNCONSTRAINED:** scipy.optimize.minimize, geometric structures, or spatial queries are all valid.
+- **DATA PROCESSING** (transform input→output): Single function calls only. For noisy data, methods robust to outliers can be more effective.
 
-**STEP 3: Identify constraints from Evaluator Code**
-From the Evaluator Code section, list:
-- What conditions must be satisfied?
-- What validation happens?
-- What causes the program to fail?
-- What numerical/domain/structural constraints exist?
-- How do these constraints relate to the task requirements from Step 0?
+**How to use feedback above (if provided):**
+- **Successful approaches:** Build on these - try variations or improvements, but don't repeat exactly
+- **Failed approaches - CRITICAL:** If an `approach_type` (the exact "[LIBRARY].[FUNCTION]" identifier) appears in "Previously Tried Approaches (What Happened)" with failures, DO NOT suggest it again. The `approach_type` is the key identifier - if it failed, it's the same function and should be avoided. **DO NOT use similar function names** (e.g., `kmeans` vs `kmeans2`, `medfilt` vs `median_filter`) to bypass this rule - if a function from the same library/module failed, avoid ALL similar functions from that module. Different descriptions don't make it different - if `approach_type` matches or is similar, it's FORBIDDEN to repeat. **If a function failed with large regressions (>10%) or correctness issues, it's FORBIDDEN to suggest it again - try something completely different.**
+- **Unclear results:** May be worth revisiting with better implementation, but prioritize new approaches
+- **Balance:** Mix building on successes with trying genuinely new approaches
 
-**STEP 4: Identify problem structure from Evaluator Code**
-From the Evaluator Code section, determine:
-- How does the evaluator process instances/data?
-  * Sequentially (one after another, comparing with previous instances)?
-  * Globally (all instances together, independent processing)?
-- Do instances depend on previous instances (sequential dependencies)?
-- What are the decision variables (what you're optimizing from Step 0)?
-  * Are they DISCRETE (assignments, selections, discrete choices, integers)?
-  * Are they CONTINUOUS (real-valued optimization, function minimization)?
-- How does this structure relate to the task from Step 0?
+**Step 1: Identify problem type and constraints (analyze program code and evaluator code):**
+1. **Problem type** (what does the program function return?):
+   - Returns dict/list/set or discrete assignments → DISCRETE
+   - Returns arrays of numbers (positions, parameters, coordinates, radii, function values) → CONTINUOUS
+   - Transforms input arrays/DataFrames to output arrays/DataFrames → DATA PROCESSING
+2. **Constraints?** (CRITICAL: Check evaluator code for validation logic):
+   - Look for: validation functions (return False/True), constraint checks (inequality/equality), bounds checking, overlap/distance checks, boundary checks, feasibility requirements, any code that validates before computing metrics
+   - **Rule:** If evaluator has ANY validation logic beyond metric computation, the problem has constraints
+3. **CRITICAL DECISION:** If CONTINUOUS with constraints → scipy.optimize.minimize is REQUIRED (geometric structures/spatial queries will FAIL constraint validation). If CONTINUOUS without constraints → any approach is valid. If DISCRETE → discrete heuristics only. If DATA PROCESSING → single function calls only.
+4. **What ONE simple library function** could solve this and achieve a breakthrough?
 
-**STEP 5: Determine appropriate approach**
-Based on your understanding of the task (Step 0) and analysis of the Evaluator Code (Steps 1-4):
-- What approach matches the processing pattern?
-  * Sequential processing → per-instance dynamic approaches (NOT static global optimization)
-  * Global processing → global optimization approaches
-- What approach matches the problem type?
-  * Discrete variables → discrete heuristics (greedy, local search, swaps) - NOT continuous optimization
-  * Continuous variables → direct optimization methods (e.g., scipy.optimize.minimize with appropriate method)
-- Both dimensions must be considered: match both processing pattern AND problem type
-- The approach must solve the task from Step 0 effectively
+**Step 2: Generate 2-3 breakthrough ideas:**
+- **CORRECTNESS AND SCORE IMPROVEMENT are paramount** - Every idea must be correct (implementable, works properly) AND improve the score substantially
+- **ONE simple library function call only** - NO multi-stage approaches. Examples: ✅ scipy.signal.[FUNCTION] (single call), ✅ scipy.optimize.minimize (single call), ❌ "iirfilter then sosfiltfilt" (FORBIDDEN)
+- **Be SPECIFIC:** "Use [LIBRARY].[FUNCTION]" with exact names and parameters
+- **CRITICAL:** Follow Step 1 decision - if CONTINUOUS with constraints, scipy.optimize.minimize is REQUIRED (geometric structures/spatial queries will FAIL)
+- **Match problem type** from Step 1 (discrete/continuous/data processing)
+- **Check feedback above** - if an `approach_type` failed, DO NOT suggest it again
+- **Use standard libraries only:** numpy, scipy.*, pandas (if DataFrames used)
+- **Be creative** - suggest diverse approaches that explore different strategies
+- **Balance:** Mix building on successes with trying genuinely new approaches
 
-**STEP 6: Identify optimization opportunities**
-Based on your task understanding (Step 0) and analysis (Steps 1-5):
-- What would increase each metric (from Step 2) and achieve the task goal (from Step 0)?
-- What would satisfy constraints better (from Step 3) while meeting task requirements (from Step 0)?
-- What standard library techniques apply to this problem type and task?
-- Standard scientific libraries (numpy, scipy.*, etc.) are available
-
-**IMPORTANT: Consider proven effective techniques:**
-- For continuous optimization with constraints: scipy.optimize.minimize with SLSQP method. Optimize all decision variables together, use multiple initial guesses, ensure initial guess is feasible, structure variables as a flat array, formulate constraints clearly.
-- For robust filtering/noise reduction: median filters, percentile-based methods (scipy.signal.medfilt, numpy.median) - more robust than mean-based filters
-- For performance-critical operations: numpy vectorization (broadcasting, vectorized operations) instead of Python loops
-- For sequential/streaming data: per-instance processing with efficient data structures (numpy arrays, vectorized operations)
-- For discrete assignment problems: greedy heuristics, local search, or simple optimization (scipy.optimize.linprog for linear constraints)
-
-## Task
-
-Generate 2-3 breakthrough ideas of DIFFERENT TYPES that can improve the score.
-
-**GUIDANCE FOR EFFECTIVE IDEAS:**
-- Prefer straightforward approaches that can be implemented clearly and correctly
-- Prefer single-function library calls over multi-stage custom algorithms
-- Straightforward implementations are more reliable and easier to verify
-- Ensure output format matches evaluator requirements (check the Evaluator Code section to see what format is expected)
-- Avoid unnecessary complexity - focus on what directly improves the score
-- **CRITICAL:** Do not increase implementation complexity - if an approach requires custom multi-step logic or complex parameter tuning, prefer a more direct alternative
-- **CRITICAL: Match approach to problem structure (use your analysis from Steps 4-5 above):**
-  * Follow the approach you determined in Step 5 - it already considers both processing pattern and problem type
-  * Ensure your ideas match both dimensions: processing pattern (sequential/global) AND problem type (discrete/continuous)
-- Review the Current Program section to see what approach is currently used, and determine whether it matches both the processing pattern and problem type you identified
-- Consider refining or replacing the core approach, depending on whether the current approach matches both the processing pattern and problem type
-- Consider methods that identify structural patterns or boundaries in the data that can be processed differently, rather than applying uniform processing to all instances
-- When reviewing successful ideas, analyze what TYPE of approach worked and consider similar patterns
-
-**DIVERSITY REQUIREMENT**
-
-Before generating ideas, explicitly think:
-- Idea 1: [Type A - e.g., algorithmic refinement or library-based approach]
-- Idea 2: [Type B - e.g., structural change or processing pattern improvement - DIFFERENT from A]
-- Idea 3: [Type C - e.g., different technique or optimization method - DIFFERENT from A and B]
-
-Verify: Are these DIFFERENT types? NOT variations of the same approach.
-
-Each idea must:
-- Use DIFFERENT libraries/techniques than failed attempts
-- Target DIFFERENT metrics/aspects from the evaluator
-- Be independently implementable
-- **IMPORTANT:** Different does NOT mean more complex - prefer straightforward implementations that are easy to get right
-
-**BE SPECIFIC AND ACTIONABLE**
-
-Your ideas must be implementation-focused:
-- Not vague: "Try optimization" ❌
-- But specific: "Use [STANDARD_LIBRARY].[FUNCTION] with [METHOD] method" ✅
-- Include exact library names, function names, methods, parameters
-- Provide step-by-step implementation guidance
-- Include exact code structure and syntax where helpful
-
-**Keep implementation concise**
-- Focus on core logic that implements the idea correctly
-- Avoid verbose implementations
-- Keep code clean and well-structured
-
-**STANDARD LIBRARIES ONLY:**
-- ONLY use libraries that come with Python's standard scientific stack: numpy, scipy.* ✅
-- These are STANDARD and available in any Python scientific environment
-- Available scipy.* submodules include: optimization (minimize with SLSQP, linprog), spatial algorithms, signal processing, statistical functions, and others
-- Choose libraries based on your analysis of the problem structure and task requirements
-- **Effective techniques to consider:**
-  * scipy.optimize.minimize with method='SLSQP' for constrained continuous optimization
-  * scipy.signal.medfilt, numpy.median for robust filtering (more robust than mean-based)
-  * numpy vectorization (broadcasting, vectorized ops) for performance-critical operations
-  * scipy.optimize.linprog for linear programming with discrete/continuous variables
-- STRICTLY AVOID: DEAP, genetic algorithm libraries, machine learning libraries (scikit-learn, tensorflow, pytorch), domain-specific complex libraries, custom research algorithms, or any library requiring `pip install` beyond numpy/scipy ❌
-- These are the ONLY standard scientific libraries guaranteed to be available. Do NOT suggest any other libraries.
-
-Each idea should be:
-- Include exact library names, methods, parameters
-- Provide step-by-step implementation guide
-- Target improving the metrics from evaluator analysis
-- Can be coded correctly using standard libraries
-- Can be implemented correctly with minimal custom logic
-- Include exact code structure, function calls, constraints
-- Handle edge cases and avoid errors/warnings
-
-## Example of Good Paradigm Structure (for reference):
-
-```json
-{{
-  "idea": "Use [STANDARD_LIBRARY].[FUNCTION] with [METHOD]",
-  "description": "Apply [LIBRARY].[FUNCTION] directly to [DATA_STRUCTURE]. Use [METHOD] method with parameters [PARAMETERS]. This addresses [METRIC_FROM_EVALUATOR] by [HOW_IT_HELPS]. Ensure output format matches evaluator requirements.",
-  "what_to_optimize": "[METRIC_FROM_EVALUATOR]",
-  "cautions": "[KEY_IMPLEMENTATION_DETAILS]"
-}}
-```
-
-Notice how this example shows the structure and level of detail needed. The placeholders like [METRIC_FROM_EVALUATOR] mean you MUST complete Steps 0-6: understand the task (Step 0), analyze the evaluator code (Steps 1-4) to identify what metrics and constraints exist, determine the approach (Step 5), and use that understanding to generate ideas (Step 6). Do NOT use generic placeholders in your actual ideas - fill them with specific details from your task understanding and evaluator analysis.
-
-## Output Format
-
-Return a JSON array. Each idea should have:
-- `idea`: Clear, direct idea with library/technique name (e.g., "Use scipy.optimize.minimize with [METHOD]" or "Use scipy.[SUBMODULE].[FUNCTION]")
-- `description`: Detailed implementation guide (5-10 sentences) with exact library names, methods, code structure, function calls, parameters
-- `what_to_optimize`: What metrics/areas to focus on (from evaluator analysis)
-- `cautions`: Important implementation details to watch out for
-
-Complete ALL analysis steps above (Steps 0-6). Start with understanding the task (Step 0), then analyze the evaluator (Steps 1-4), determine the appropriate approach (Step 5), and identify optimization opportunities (Step 6). Generate ideas that solve the task effectively using standard libraries. Ensure ideas are different from each other and from previously failed attempts. Prefer direct, implementable approaches over complex multi-stage solutions. Include exact implementation details - library names, methods, code structure, function calls. Ensure ideas can be implemented correctly and match both the processing pattern and problem type you identified.
+**Output Format (JSON array):**
+- `idea`: Exact library/function name and method (e.g., "Use scipy.optimize.minimize with method='[METHOD]'", "Use scipy.signal.[FUNCTION]", "Use numpy.[FUNCTION]")
+- `description`: Clear implementation guide (2-3 sentences). **CRITICAL:** Describe ONLY how to call the ONE single library function - NO multi-step processes. Include: how to call with key parameters, how it addresses evaluator metrics, ensure output format matches evaluator EXACTLY. **For scipy.optimize.minimize:** Structure variables as flat array (concatenate all decision variables), formulate constraints as function returning array (one value per constraint, >= 0 for inequalities), set bounds as list of tuples, ensure feasible initial guess, use method='SLSQP' or 'trust-constr', set options (maxiter, ftol). **DO NOT describe:** "use X then do Y", "combine X with Y" - describe ONLY the single function call.
+- `what_to_optimize`: What metrics from evaluator this improves and how it achieves breakthrough. **Focus on score improvement** - explain how this will substantially increase the score.
+- `cautions`: Important implementation details - output format requirements, edge cases, correctness checks. **Emphasize correctness** - what could go wrong and how to ensure the implementation is correct and improves the score.
+- `approach_type`: **CRITICAL:** Must be exact "[LIBRARY].[FUNCTION]" format (e.g., "scipy.optimize.minimize", "scipy.signal.medfilt", "numpy.argsort"). **DO NOT use "Other" or generic names** - it MUST be the exact library function name. This is used for tracking - if you use "Other", feedback won't work correctly.
 
 Return ONLY the JSON array, no other text."""
 
@@ -311,12 +178,12 @@ Return ONLY the JSON array, no other text."""
         ],
     }
     
-    # gpt-5 doesn't support temperature (only default 1)
+    # gpt-5-mini supports custom temperature, other gpt-5 models use default 1.0
     # Don't cap max_tokens/max_completion_tokens - let the model use as many tokens as needed
     # (including thinking tokens for reasoning models)
-    if not model.startswith("gpt-5"):
-        create_kwargs["temperature"] = temperature  # Use provided temperature for diversity
-    # Note: gpt-5 models use default temperature of 1.0 and don't support custom temperature
+    if model == "gpt-5-mini" or not model.startswith("gpt-5"):
+        create_kwargs["temperature"] = temperature  # Use provided temperature
+    # Note: Other gpt-5 models (not gpt-5-mini) use default temperature of 1.0
     
     response = client.chat.completions.create(**create_kwargs)
     

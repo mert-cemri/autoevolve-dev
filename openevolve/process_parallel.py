@@ -445,8 +445,7 @@ class ProcessParallelController:
         """Request graceful shutdown"""
         logger.info("Graceful shutdown requested...")
         self.shutdown_event.set()
-
-
+    
     def _check_stagnation(self, iteration: int, iteration_score: Optional[float] = None) -> None:
         """Check for stagnation and update state (clean, non-intrusive)"""
         try:
@@ -624,34 +623,30 @@ class ProcessParallelController:
             spec.loader.exec_module(module)
             generate_paradigms = module.generate_paradigms
             
-            # Model and temperature diversity: Randomly select for diversity
-            import random
-            # Full list of available models
-            available_models = [
-                "gpt-4o",
-                "gpt-5-nano",
-            ]
-            available_temperatures = [0.5, 0.7]
-            
-            model = random.choice(available_models)
-            # gpt-5 models don't support custom temperature (only default 1)
-            # So we only randomize temperature for non-gpt-5 models
-            if model.startswith("gpt-5"):
-                temperature = 1.0  # gpt-5 default
-            else:
-                temperature = random.choice(available_temperatures)
+            # Use best model for paradigm generation - cost doesn't matter, breakthroughs do
+            model = "gpt-5-mini"
+            temperature = 1.0  # gpt-5-mini supports custom temperature
             
             if self.stagnation_logger:
                 self.stagnation_logger.info(f"PARADIGMS_GENERATION_STARTED | Model: {model} | Temperature: {temperature} | Best score: {best_score:.6f}")
             
-            # Build previously tried ideas list with clear structured format
-            previously_tried_ideas = []
+            # Build previously tried ideas list grouped by approach type
+            # Group by approach_type to help LLM recognize patterns
+            approach_groups = {}
             for tried in self.previously_tried_paradigms:
-                idea = tried['idea']
-                status = tried['status']
-                reason = tried['reason']
+                idea = tried.get('idea', '')
+                approach_type = tried.get('approach_type', '')
+                # Use LLM-provided approach_type, default to 'Other' if missing
+                if not approach_type or approach_type is None:
+                    approach_type = 'Other'
+                
+                status = tried.get('status', 'unclear')
+                reason = tried.get('reason', '')
                 score = tried.get('score', 0.0)
                 best_before = tried.get('best_score_before', 0.0)
+                
+                if approach_type not in approach_groups:
+                    approach_groups[approach_type] = {'success': [], 'failed': [], 'unclear': []}
                 
                 # Calculate improvement percentage
                 if best_before > 0:
@@ -660,25 +655,93 @@ class ProcessParallelController:
                 else:
                     pct_str = "N/A"
                 
-                # Clear format: status, idea description, and score change
                 # Keep idea description full (not truncated) so LLM can see what was tried
-                idea_desc = idea[:100] if len(idea) > 100 else idea  # Slightly longer for context
+                idea_desc = idea[:100] if len(idea) > 100 else idea
+                # Add complexity indicator if idea suggests multi-step approach (robust detection)
+                complexity_hint = ""
+                idea_lower = idea_desc.lower()
+                # Check for clear multi-step patterns (avoid false positives)
+                multi_step_patterns = [
+                    ' then ',  # "X then Y" pattern
+                    ' then apply',  # "X then apply Y"
+                    ' then use',  # "X then use Y"
+                    ' after ',  # "X after Y" pattern
+                    ' combine ',  # "combine X and Y"
+                    ' multi-step',  # explicit multi-step
+                    'multi-stage',  # explicit multi-stage
+                    ' first ',  # "first X then Y" pattern
+                    ' second ',  # "first X second Y" pattern
+                    ' followed by',  # "X followed by Y"
+                    ' and then',  # "X and then Y"
+                ]
+                # Only flag if we see clear multi-step patterns (not just single words that might be part of normal text)
+                if any(pattern in idea_lower for pattern in multi_step_patterns):
+                    complexity_hint = " [COMPLEX MULTI-STEP - likely failed due to complexity]"
+                
                 if status == 'success':
-                    previously_tried_ideas.append(
-                        f"SUCCESS: {idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str})"
-                    )
-                elif status == 'failed':
-                    previously_tried_ideas.append(
-                        f"FAILED: {idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str})"
-                    )
-                elif status == 'correctness':
-                    previously_tried_ideas.append(
-                        f"FAILED: {idea_desc} | Score: {best_before:.6f} → 0.000000 (correctness issue, hard to implement)"
-                    )
+                    entry = f"{idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str}){complexity_hint}"
+                    approach_groups[approach_type]['success'].append(entry)
+                elif status == 'failed' or status == 'correctness':
+                    if status == 'correctness':
+                        entry = f"{idea_desc} | Score: {best_before:.6f} → 0.000000 (correctness issue){complexity_hint}"
+                    else:
+                        entry = f"{idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str}){complexity_hint}"
+                    approach_groups[approach_type]['failed'].append(entry)
                 else:
-                    previously_tried_ideas.append(
-                        f"UNCLEAR: {idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str})"
-                    )
+                    # Unclear results also get complexity hint if applicable
+                    entry = f"{idea_desc} | Score: {best_before:.6f} → {score:.6f} ({pct_str}){complexity_hint}"
+                    approach_groups[approach_type]['unclear'].append(entry)
+            
+            # Format grouped feedback
+            previously_tried_ideas = []
+            if approach_groups:
+                previously_tried_ideas.append("## CRITICAL: Previously Tried Ideas - ANALYZE THIS FIRST")
+                previously_tried_ideas.append("")
+                previously_tried_ideas.append("**IMPORTANT:** Ideas are grouped by approach type. Review what was tried and what happened.")
+                previously_tried_ideas.append("")
+                
+                # Show successful approaches first
+                successful_types = [at for at, group in approach_groups.items() if group['success']]
+                if successful_types:
+                    previously_tried_ideas.append("### Successful Approach Types (BUILD ON THESE):")
+                    for approach_type in successful_types:
+                        group = approach_groups[approach_type]
+                        previously_tried_ideas.append(f"**{approach_type}:**")
+                        for entry in group['success']:
+                            previously_tried_ideas.append(f"  ✅ {entry}")
+                    previously_tried_ideas.append("")
+                
+                # Show failed approaches (present as facts, let LLM decide)
+                failed_types = [at for at, group in approach_groups.items() if group['failed']]
+                if failed_types:
+                    previously_tried_ideas.append("### Previously Tried Approaches (What Happened):")
+                    for approach_type in failed_types:
+                        group = approach_groups[approach_type]
+                        previously_tried_ideas.append(f"**{approach_type}:**")
+                        for entry in group['failed']:
+                            previously_tried_ideas.append(f"  {entry}")
+                    previously_tried_ideas.append("")
+                
+                # Show unclear results
+                unclear_types = [at for at, group in approach_groups.items() if group['unclear']]
+                if unclear_types:
+                    previously_tried_ideas.append("### Unclear Results:")
+                    for approach_type in unclear_types:
+                        group = approach_groups[approach_type]
+                        for entry in group['unclear']:
+                            previously_tried_ideas.append(f"  ➡️  [{approach_type}] {entry}")
+                    previously_tried_ideas.append("")
+                
+                # Guidance on how to interpret feedback is now in the main prompt - no duplication needed here
+                previously_tried_ideas.append("")
+            
+            # Log feedback being passed to LLM (for debugging)
+            if self.stagnation_logger and previously_tried_ideas:
+                self.stagnation_logger.info("PREVIOUSLY_TRIED_FEEDBACK | Feedback being passed to LLM:")
+                for line in previously_tried_ideas[:30]:  # Log first 30 lines to avoid huge logs
+                    self.stagnation_logger.info(f"  {line}")
+                if len(previously_tried_ideas) > 30:
+                    self.stagnation_logger.info(f"  ... ({len(previously_tried_ideas) - 30} more lines)")
             
             # Call LLM to generate paradigms with timeout
             # Increased timeout for GPT-5 models with thinking tokens (can take 10+ minutes)
@@ -976,9 +1039,16 @@ class ProcessParallelController:
                             status = 'unclear'
                             reason = 'No change'
                         
+                        # Extract approach_type from paradigm (if available)
+                        approach_type = paradigm_used.get('approach_type', '')
+                        # Use LLM-provided approach_type, default to 'Other' if missing
+                        if not approach_type or approach_type is None:
+                            approach_type = 'Other'
+                        
                         # Store result for future paradigm generation
                         self.previously_tried_paradigms.append({
                             'idea': idea,
+                            'approach_type': approach_type,
                             'score': iteration_score,
                             'best_score_before': best_score_before,
                             'improvement': iteration_score - best_score_before,
@@ -994,7 +1064,9 @@ class ProcessParallelController:
                                 f"Program {child_program.id} | "
                                 f"Iteration score: {iteration_score:.6f} | "
                                 f"Best score: {best_score:.6f} | "
-                                f"Paradigm idea: {paradigm_used.get('idea', 'N/A')[:80]}"
+                                f"Paradigm idea: {paradigm_used.get('idea', 'N/A')[:80]} | "
+                                f"Approach type: {approach_type} | "
+                                f"Status: {status}"
                             )
                         # Clean up mapping after logging (safe delete)
                         if completed_iteration in self.iteration_paradigm_map:

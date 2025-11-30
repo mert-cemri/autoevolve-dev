@@ -6,6 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
+# unused imports removed
 
 
 def adaptive_filter(x, window_size=20):
@@ -38,68 +39,54 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Enhanced trend-preserving, low-lag filter using adaptive Holt (alpha-beta) smoothing
-    with predictive compensation and step-capped updates to reduce false reversals.
+    Causal polynomial trend-preserving smoother with reversal guard.
 
-    Args:
-        x: 1D array
-        window_size: window proxy to set base responsiveness
-
-    Returns:
-        Filtered output of length len(x) - window_size + 1 (delayed to align with prior code)
+    Uses exponentially weighted least-squares quadratic fit on each sliding
+    window and evaluates at the window end (minimal added lag). A guard
+    penalizes small, noise-induced direction flips to reduce false reversals.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
-    n = len(x)
-    y_full = np.zeros(n)
+    W = window_size
+    n_out = len(x) - W + 1
+    y = np.zeros(n_out)
 
-    # Base gains from window size (smaller W -> faster)
-    alpha0 = 2.0 / (window_size + 1.0)
-    beta0 = 0.5 * alpha0
+    # Precompute causal quadratic fitter as a single FIR over the window end.
+    t = np.linspace(-1.0, 1.0, W)
+    X = np.stack([np.ones(W), t, t * t], axis=1)  # [W, 3]
+    w = np.exp(np.linspace(-2.0, 0.0, W))         # emphasize recent samples
+    sw = np.sqrt(w)
+    Xw = X * sw[:, None]
+    # Projection for weighted LS: beta = pinv(Xw)^T @ (sw * window)
+    P = np.linalg.pinv(Xw.T @ Xw) @ Xw.T          # [3, W]
+    v_end = np.array([1.0, 1.0, 1.0])             # evaluate at t=+1 (window end)
+    h = v_end @ P                                  # [W] FIR acting on sw*window
 
-    # Predictive compensation factor to reduce lag
-    k_pred = 0.5
-    # Step cap multiplier in sigma units to prevent noise-induced flips
-    h = 3.0
+    for i in range(n_out):
+        window = x[i:i + W]
+        y_hat = h @ (window * sw)
 
-    # Initialize level/trend and residual scale
-    L = x[0]
-    B = x[1] - x[0] if n > 1 else 0.0
-    s2 = 0.0  # EW variance of residuals
+        # Robust local noise scale from first differences (MAD-based).
+        if W > 2:
+            d = np.diff(window)
+            med = np.median(d)
+            s = 1.4826 * np.median(np.abs(d - med)) + 1e-8
+        else:
+            s = np.std(window) + 1e-8
 
-    for t in range(n):
-        # One-step prediction from previous state
-        pred = L + B
+        # False reversal guard: suppress small, noise-like flips in direction.
+        if i > 1:
+            prev_diff = y[i - 1] - y[i - 2]
+            curr_diff = y_hat - y[i - 1]
+            if np.sign(curr_diff) != np.sign(prev_diff) and abs(curr_diff) < 1.5 * s:
+                # Blend toward prior trend to avoid spurious flip.
+                y[i] = y[i - 1] + 0.3 * prev_diff
+                continue
 
-        # Residual and adaptive gain (increase gains on surprises)
-        r = x[t] - pred if t > 0 else 0.0
-        s2 = 0.9 * s2 + 0.1 * (r * r)
-        scale = np.sqrt(s2) + 1e-8
-        adapt = 1.0 + min(1.0, abs(r) / (3.0 * scale + 1e-12))  # in [1,2]
-        a = min(0.99, alpha0 * adapt)
-        b = min(0.99, beta0 * adapt * 0.5)
+        y[i] = y_hat
 
-        # Update level and trend
-        prev_L = L
-        L = a * x[t] + (1.0 - a) * (L + B)
-        B = b * (L - prev_L) + (1.0 - b) * B
-
-        # Predictive compensation to offset lag; cap step to reduce false reversals
-        out = L + k_pred * B
-        if t > 0:
-            max_step = h * scale
-            step = out - y_full[t - 1]
-            if step > max_step:
-                out = y_full[t - 1] + max_step
-            elif step < -max_step:
-                out = y_full[t - 1] - max_step
-
-        y_full[t] = out
-
-    # Return delayed output to match previous interface
-    delay = window_size - 1
-    return y_full[delay:]
+    return y
 
 
 def process_signal(input_signal, window_size=20, algorithm_type="enhanced"):

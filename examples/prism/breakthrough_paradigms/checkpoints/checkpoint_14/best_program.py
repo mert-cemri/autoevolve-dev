@@ -13,120 +13,96 @@ def compute_model_placement(gpu_num, models):
     Returns:
         A placement of models to GPUs
     """
-    EPS = 1e-9
-    M = GPU_MEM_SIZE
+    # Greedy lookahead: place models by descending pressure (r/s), then size
+    sorted_models = sorted(models, key=lambda m: (m.req_rate / m.slo, m.model_size), reverse=True)
 
-    # Sort models by their standalone KVPR impact: (r/s) over remaining mem after placing
-    sorted_models = sorted(
-        models,
-        key=lambda m: (m.req_rate / m.slo) / max(M - m.model_size, EPS),
-        reverse=True,
-    )
+    placement = {gpu_id: [] for gpu_id in range(gpu_num)}
+    mem = [GPU_MEM_SIZE for _ in range(gpu_num)]  # remaining memory per GPU
+    load = [0.0 for _ in range(gpu_num)]          # sum of r_j / s_j per GPU
 
-    # Initialize per-GPU states
-    placement = {i: [] for i in range(gpu_num)}
-    mem = [M] * gpu_num                      # remaining memory per GPU
-    load = [0.0] * gpu_num                   # sum of r_j / s_j per GPU
+    def kv(num, den):
+        return num / den if den > 0 else float('inf')
 
-    # Greedy min-max assignment: choose GPU minimizing resulting global max KVPR
-    for m in sorted_models:
-        a = m.req_rate / m.slo
-        size = m.model_size
+    for model in sorted_models:
+        w = model.req_rate / model.slo
+        s = model.model_size
+        cur_k = [kv(load[g], mem[g]) for g in range(gpu_num)]
 
-        # Current per-GPU KVPR snapshot
-        cur = [(load[i] / mem[i]) if mem[i] > 0 else (float("inf") if load[i] > 0 else 0.0) for i in range(gpu_num)]
+        best_idx, best_obj, best_mem_left = None, float('inf'), -1.0
+        for g in range(gpu_num):
+            if s <= mem[g]:
+                nm = mem[g] - s
+                cand_g = kv(load[g] + w, nm)
+                other_max = max(cur_k[:g] + cur_k[g+1:]) if gpu_num > 1 else 0.0
+                candidate = cand_g if cand_g > other_max else other_max
+                if candidate < best_obj or (candidate == best_obj and nm > best_mem_left):
+                    best_obj, best_idx, best_mem_left = candidate, g, nm
 
-        best_gpu = None
-        best_val = float("inf")
-        best_den = -1.0  # tie-break: prefer leaving more remaining memory
-
-        for i in range(gpu_num):
-            if size <= mem[i] and mem[i] > 0:
-                den = mem[i] - size
-                new_k = (load[i] + a) / den if den > 0 else (float("inf") if load[i] + a > 0 else 0.0)
-                # Max KVPR across all GPUs after placing on i
-                if gpu_num > 1:
-                    # max of others
-                    max_others = 0.0
-                    for j in range(gpu_num):
-                        if j == i:
-                            continue
-                        if cur[j] > max_others:
-                            max_others = cur[j]
-                    cand = new_k if new_k > max_others else max_others
-                else:
-                    cand = new_k
-                if (cand < best_val) or (cand == best_val and den > best_den):
-                    best_val = cand
-                    best_gpu = i
-                    best_den = den
-
-        if best_gpu is None:
+        if best_idx is None:
             raise ValueError(
-                f"Unable to place model of size {size} GB on any GPU. Remaining per-GPU memory: {mem}"
+                f"Unable to place model of size {model.model_size} GB on any GPU. Remaining per-GPU memory: {mem}"
             )
 
-        placement[best_gpu].append(m)
-        load[best_gpu] += a
-        mem[best_gpu] -= size
+        placement[best_idx].append(model)
+        load[best_idx] += w
+        mem[best_idx] -= s
 
-    # Local improvement: try moving one model off the worst GPU to reduce global max KVPR
-    def kvpr(num, den):
-        return num / den if den > 0 else (float("inf") if num > 0 else 0.0)
+    # Local improvement: move models off the most pressured GPU when beneficial
+    def global_max():
+        return max(kv(load[i], mem[i]) for i in range(gpu_num)) if gpu_num > 0 else 0.0
 
-    if gpu_num > 1:
-        current_kv = [kvpr(load[i], mem[i]) for i in range(gpu_num)]
-        worst = max(range(gpu_num), key=lambda idx: current_kv[idx])
-        current_max = current_kv[worst]
+    improved = True
+    max_iters = sum(len(v) for v in placement.values()) * max(1, gpu_num)
+    iters = 0
+    while improved and iters < max_iters:
+        iters += 1
+        improved = False
+        kvprs = [kv(load[i], mem[i]) for i in range(gpu_num)]
+        src = max(range(gpu_num), key=lambda i: kvprs[i]) if gpu_num > 0 else None
+        if src is None or not placement[src]:
+            break
+        current_max = kvprs[src]
 
         best_move = None
-        best_after = current_max
-
-        # Try moving each model from 'worst' to any other GPU
-        for m in list(placement[worst]):
-            a = m.req_rate / m.slo
+        best_value = current_max
+        # Try moving any single model from the most pressured GPU to another GPU
+        for m in placement[src]:
+            w = m.req_rate / m.slo
             s = m.model_size
-            for j in range(gpu_num):
-                if j == worst or s > mem[j]:
+            for dst in range(gpu_num):
+                if dst == src or s > mem[dst]:
                     continue
-                # Compute KVPR after the hypothetical move
-                new_mem_w = mem[worst] + s
-                new_load_w = load[worst] - a
-                new_mem_j = mem[j] - s
-                new_load_j = load[j] + a
+                new_max = 0.0
+                for i in range(gpu_num):
+                    if i == src:
+                        den = mem[src] + s
+                        num = load[src] - w
+                    elif i == dst:
+                        den = mem[dst] - s
+                        num = load[dst] + w
+                    else:
+                        den = mem[i]
+                        num = load[i]
+                    val = float('inf') if den <= 0 else (num / den)
+                    if val > new_max:
+                        new_max = val
+                        # early break if already worse than best found
+                if new_max + 1e-12 < best_value:
+                    best_value = new_max
+                    best_move = (m, dst)
 
-                kv_w = kvpr(new_load_w, new_mem_w)
-                kv_j = kvpr(new_load_j, new_mem_j)
-
-                # Max KVPR among unchanged GPUs
-                max_others = 0.0
-                for k in range(gpu_num):
-                    if k == worst or k == j:
-                        continue
-                    if current_kv[k] > max_others:
-                        max_others = current_kv[k]
-
-                candidate_max = kv_w
-                if kv_j > candidate_max:
-                    candidate_max = kv_j
-                if max_others > candidate_max:
-                    candidate_max = max_others
-
-                if candidate_max + 1e-12 < best_after:
-                    best_after = candidate_max
-                    best_move = (m, j)
-
-        # Apply the best improving move if any
         if best_move is not None:
-            m, j = best_move
-            a = m.req_rate / m.slo
+            m, dst = best_move
+            # apply the move
+            placement[src].remove(m)
+            placement[dst].append(m)
+            w = m.req_rate / m.slo
             s = m.model_size
-            placement[worst].remove(m)
-            placement[j].append(m)
-            load[worst] -= a
-            mem[worst] += s
-            load[j] += a
-            mem[j] -= s
+            load[src] -= w
+            mem[src] += s
+            load[dst] += w
+            mem[dst] -= s
+            improved = True
 
     return placement
 

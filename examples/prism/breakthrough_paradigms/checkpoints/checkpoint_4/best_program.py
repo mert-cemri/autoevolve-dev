@@ -13,38 +13,49 @@ def compute_model_placement(gpu_num, models):
     Returns:
         A placement of models to GPUs
     """
-
-    # Greedy KVPR-minimizing placement based on Algorithm 1 (without τ check)
-    # 1) Sort models by r_j / s_j in descending order
+    # Sort by pressure contribution r_j/s_j descending
     sorted_models = sorted(models, key=lambda m: (m.req_rate / m.slo), reverse=True)
 
-    # 2) Initialize per-GPU states
+    # Initialize per-GPU state
     placement = {gpu_id: [] for gpu_id in range(gpu_num)}
-    shared_kv = [GPU_MEM_SIZE for _ in range(gpu_num)]  # remaining memory per GPU
-    weighted_req_rate = [0.0 for _ in range(gpu_num)]   # sum of r_j / s_j per GPU
+    rem_mem = [GPU_MEM_SIZE for _ in range(gpu_num)]  # remaining memory per GPU
+    load = [0.0 for _ in range(gpu_num)]              # sum of r_j / s_j per GPU
 
-    # 3) Assign each model to the GPU that minimizes current KVPR while fitting in memory
+    # Assign each model to the GPU that minimizes the resulting max KVPR
     for model in sorted_models:
+        w = model.req_rate / model.slo
         best_idx = None
-        best_ratio = float('inf')
+        best_max_kvpr = float('inf')
 
-        for gpu_id in range(gpu_num):
-            if model.model_size <= shared_kv[gpu_id] and shared_kv[gpu_id] > 0:
-                current_ratio = weighted_req_rate[gpu_id] / shared_kv[gpu_id]
-                if current_ratio < best_ratio:
-                    best_ratio = current_ratio
-                    best_idx = gpu_id
+        for g in range(gpu_num):
+            if model.model_size > rem_mem[g]:
+                continue
 
-        # Failure: if no GPU can fit, raise an error instead of overcommitting
+            # Compute max KVPR across GPUs if we place this model on GPU g
+            max_k = 0.0
+            for h in range(gpu_num):
+                num = load[h] + (w if h == g else 0.0)
+                den = rem_mem[h] - (model.model_size if h == g else 0.0)
+                kv = float('inf') if den <= 0 else (num / den)
+                if kv > max_k:
+                    max_k = kv
+
+            # Tie-break by preferring more remaining memory after placement
+            if (max_k < best_max_kvpr) or (
+                max_k == best_max_kvpr and (best_idx is None or rem_mem[g] - model.model_size > rem_mem[best_idx] - model.model_size)
+            ):
+                best_max_kvpr = max_k
+                best_idx = g
+
         if best_idx is None:
             raise ValueError(
                 f"Unable to place model of size {model.model_size} GB on any GPU. "
-                f"Remaining per-GPU memory: {shared_kv}"
+                f"Remaining per-GPU memory: {rem_mem}"
             )
 
         placement[best_idx].append(model)
-        weighted_req_rate[best_idx] += model.req_rate / model.slo
-        shared_kv[best_idx] -= model.model_size
+        load[best_idx] += w
+        rem_mem[best_idx] -= model.model_size
 
     return placement
 

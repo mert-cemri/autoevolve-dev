@@ -2,149 +2,148 @@ GPU_MEM_SIZE = 80 # GB
 
 # EVOLVE-BLOCK-START
 
-# New replacement code
-# New replacement code
 def compute_model_placement(gpu_num, models):
     """
-    Minimize max-KVPR via binary search on target T with a fast feasibility
-    check that reduces each GPU to a single knapsack:
-      For GPU with memory M and target T, constraint is
-        sum(a_m) / (M - sum(s_m)) <= T  <=>  sum(a_m) + T*sum(s_m) <= T*M
-      where a_m=req_rate/slo and s_m=model_size.
-    We greedily pack by Best-Fit-Decreasing on weight w_m = a_m + T*s_m.
-    A tiny local move from the most loaded GPU polishes the result.
+    Compute a model placement that minimizes the maximum KVPR across all GPUs.
+
+    Args:
+        gpu_num: Number of GPUs
+        models: List of models to place
+
+    Returns:
+        A placement of models to GPUs
     """
-    M = GPU_MEM_SIZE
+    import math
+
     if gpu_num <= 0:
         return {}
-    placement = {i: [] for i in range(gpu_num)}
     if not models:
-        return placement
+        return {i: [] for i in range(gpu_num)}
 
-    def a(m):
-        return m.req_rate / m.slo
-
-    def try_pack(T):
-        cap = T * M
-        bins = [cap] * gpu_num
-        out = [[] for _ in range(gpu_num)]
-        items = sorted(models, key=lambda m: a(m) + T * m.model_size, reverse=True)
-        for m in items:
-            w = a(m) + T * m.model_size
-            best = -1
-            best_res = float("inf")
-            for i in range(gpu_num):
-                r = bins[i] - w
-                if r >= -1e-12 and r < best_res:
-                    best_res = r
-                    best = i
-            if best == -1:
-                return None
-            bins[best] -= w
-            out[best].append(m)
-        return out
-
-    # Find a high T that is feasible (doubling)
-    hb = 0.0
+    # Pre-checks and quick infeasibility detection
     for m in models:
-        denom = M - m.model_size
-        if denom <= 0 and a(m) > 0:
-            hb = max(hb, 1e9)
-        else:
-            hb = max(hb, a(m) / max(denom, 1e-9))
-    if hb == 0.0:
-        hb = 1.0
-    pack = try_pack(hb)
-    while pack is None and hb < 1e12:
-        hb *= 2.0
-        pack = try_pack(hb)
+        if m.model_size >= GPU_MEM_SIZE or m.model_size <= 0 or m.slo <= 0:
+            raise ValueError("Model cannot fit on any GPU or has invalid parameters.")
 
-    # If still infeasible, fall back to a simple greedy on true KVPR
-    if pack is None:
-        mem = [M] * gpu_num
-        load = [0.0] * gpu_num
-        for m in sorted(models, key=lambda m: (m.model_size, a(m)), reverse=True):
-            best_i, best_val = -1, float("inf")
-            for i in range(gpu_num):
-                if m.model_size <= mem[i]:
-                    r = mem[i] - m.model_size
-                    v = (load[i] + a(m)) / r if r > 0 else float("inf")
-                    worst = v
-                    for j in range(gpu_num):
-                        if j != i:
-                            rj = mem[j]
-                            wj = load[j] / rj if rj > 0 else (float("inf") if load[j] > 0 else 0.0)
-                            if wj > worst:
-                                worst = wj
-                    if worst < best_val:
-                        best_val, best_i = worst, i
-            if best_i == -1:
-                best_i = max(range(gpu_num), key=lambda i: mem[i])
-            placement[best_i].append(m)
-            mem[best_i] -= m.model_size
-            load[best_i] += a(m)
+    total_size = sum(m.model_size for m in models)
+    total_load = sum(m.req_rate / m.slo for m in models)
+    total_mem = gpu_num * GPU_MEM_SIZE
+    if total_size >= total_mem:
+        raise ValueError("Total model size exceeds available GPU memory.")
+
+    # Feasibility oracle for a target max-KVPR threshold T.
+    # Uses the transformed slack variable P = L - T*R. Placing model with
+    # D = w + T*s requires P <= -D and s < R to keep KVPR <= T with positive
+    # remaining memory.
+    def place_with_threshold(T):
+        eps = 1e-12
+        placement = {g: [] for g in range(gpu_num)}
+        R = [GPU_MEM_SIZE for _ in range(gpu_num)]   # remaining memory
+        L = [0.0 for _ in range(gpu_num)]            # accumulated load
+        P = [-T * GPU_MEM_SIZE for _ in range(gpu_num)]  # slack: L - T*R
+
+        # Most constraining first (largest D = w + T*s)
+        order = sorted(
+            models,
+            key=lambda m: (m.req_rate / m.slo + T * m.model_size, m.model_size),
+            reverse=True
+        )
+
+        for m in order:
+            w = m.req_rate / m.slo
+            s = m.model_size
+            D = w + T * s
+            best_g = -1
+            bestP = -float('inf')
+            for g in range(gpu_num):
+                if s < R[g] - eps and P[g] <= -D + eps:
+                    if P[g] > bestP:  # tightest feasible slack
+                        bestP = P[g]
+                        best_g = g
+            if best_g == -1:
+                return None, float('inf')
+            placement[best_g].append(m)
+            R[best_g] -= s
+            L[best_g] += w
+            P[best_g] += D  # since P' = (L+w) - T*(R-s) = P + (w + T*s)
+
+        max_k = 0.0
+        for g in range(gpu_num):
+            if L[g] == 0.0:
+                continue
+            if R[g] <= 0:
+                return None, float('inf')
+            kv = L[g] / R[g]
+            if kv > max_k:
+                max_k = kv
+        return placement, max_k
+
+    # Lower bound on optimal max KVPR
+    lb = 0.0
+    for m in models:
+        rem = GPU_MEM_SIZE - m.model_size
+        if rem <= 0:
+            raise ValueError("Model too large for GPU.")
+        lb = max(lb, (m.req_rate / m.slo) / rem)
+    denom = total_mem - total_size
+    if denom <= 0:
+        raise ValueError("Insufficient remaining memory.")
+    lb = max(lb, total_load / denom)
+
+    # Find an initial feasible threshold by doubling
+    T = max(lb, 1e-9)
+    placement, obj = place_with_threshold(T)
+    tries = 0
+    while placement is None and tries < 40:
+        T *= 2.0
+        placement, obj = place_with_threshold(T)
+        tries += 1
+
+    if placement is None:
+        # Fallback: simple greedy that minimizes resulting max KVPR
+        placement = {g: [] for g in range(gpu_num)}
+        R = [GPU_MEM_SIZE for _ in range(gpu_num)]
+        L = [0.0 for _ in range(gpu_num)]
+        for m in sorted(models, key=lambda m: (m.req_rate / m.slo, m.model_size), reverse=True):
+            w = m.req_rate / m.slo
+            s = m.model_size
+            best_g = -1
+            best_val = float('inf')
+            for g in range(gpu_num):
+                if s > R[g]:
+                    continue
+                mx = 0.0
+                for h in range(gpu_num):
+                    l = L[h] + (w if h == g else 0.0)
+                    r = R[h] - (s if h == g else 0.0)
+                    if l == 0.0:
+                        kv = 0.0
+                    else:
+                        kv = float('inf') if r <= 0 else l / r
+                    if kv > mx:
+                        mx = kv
+                if mx < best_val:
+                    best_val = mx
+                    best_g = g
+            if best_g == -1:
+                raise ValueError("Unable to place models on available GPUs with given memory.")
+            placement[best_g].append(m)
+            R[best_g] -= s
+            L[best_g] += w
         return placement
 
-    # Binary search to refine T
-    lb = 0.0
-    best_pack = pack
+    # Binary search on threshold to minimize the maximum KVPR
+    lo, hi = lb, max(T, obj)
+    best_pl = placement
     for _ in range(30):
-        mid = (lb + hb) / 2.0
-        cand = try_pack(mid)
-        if cand is None:
-            lb = mid
+        mid = (lo + hi) / 2.0
+        pl, _ = place_with_threshold(mid)
+        if pl is not None:
+            best_pl = pl
+            hi = mid
         else:
-            hb = mid
-            best_pack = cand
-
-    placement = {i: best_pack[i] for i in range(gpu_num)}
-
-    # Light local move from the worst GPU to reduce global max-KVPR
-    mem = [M] * gpu_num
-    load = [0.0] * gpu_num
-    for i in range(gpu_num):
-        for m in placement[i]:
-            mem[i] -= m.model_size
-            load[i] += a(m)
-
-    def kv(l, r):
-        return l / r if r > 0 else (float("inf") if l > 0 else 0.0)
-
-    for _ in range(10):
-        kvs = [kv(load[i], mem[i]) for i in range(gpu_num)]
-        cur_max = max(kvs)
-        g1 = kvs.index(cur_max)
-        improved = False
-        for idx, m in enumerate(list(placement[g1])):
-            am, sm = a(m), m.model_size
-            for g2 in range(gpu_num):
-                if g2 == g1 or sm > mem[g2]:
-                    continue
-                new_max = 0.0
-                for k in range(gpu_num):
-                    if k == g1:
-                        v = kv(load[k] - am, mem[k] + sm)
-                    elif k == g2:
-                        v = kv(load[k] + am, mem[k] - sm)
-                    else:
-                        v = kvs[k]
-                    if v > new_max:
-                        new_max = v
-                if new_max + 1e-12 < cur_max:
-                    placement[g1].pop(idx)
-                    placement[g2].append(m)
-                    load[g1] -= am
-                    mem[g1] += sm
-                    load[g2] += am
-                    mem[g2] -= sm
-                    improved = True
-                    break
-            if improved:
-                break
-        if not improved:
-            break
-
-    return placement
+            lo = mid
+    return best_pl
 
 # EVOLVE-BLOCK-END
 
