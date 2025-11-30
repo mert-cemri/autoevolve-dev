@@ -67,6 +67,7 @@ class PromptSampler:
         best_score: float = 0.0,
         current_paradigms: Optional[List[Dict[str, Any]]] = None,
         paradigm_index: int = 0,
+        error_context: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -202,10 +203,31 @@ The current best program has stalled at score {best_score:.6f}. Breakthrough ide
 ---
 """
 
+        # Add error context section if retrying after error
+        error_section = ""
+        if error_context:
+            error_section = f"""
+## ⚠️ RETRY: Previous Attempt Failed
+
+The previous attempt to generate/modify this program failed with an error. Please fix the issue and generate a corrected version.
+
+**Error Details:**
+{error_context}
+
+**Your Task:**
+- Fix the error in the previous attempt
+- Ensure the code is correct and will execute without errors
+- Maintain the same approach/goal but correct the implementation
+- Verify output format matches evaluator requirements
+
+---
+
+"""
+
         # Format the final user message
         # Note: stagnation_section already includes task instructions, so no need to override template
         
-        user_message = stagnation_section + user_template.format(
+        user_message = error_section + stagnation_section + user_template.format(
             metrics=metrics_str,
             fitness_score=f"{fitness_score:.4f}",
             feature_coords=feature_coords,

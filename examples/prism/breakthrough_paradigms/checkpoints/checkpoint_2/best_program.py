@@ -5,55 +5,64 @@ GPU_MEM_SIZE = 80 # GB
 def compute_model_placement(gpu_num, models):
     """
     Compute a model placement that minimizes the maximum KVPR across all GPUs.
-
-    Args:
-        gpu_num: Number of GPUs
-        models: List of models to place
-
-    Returns:
-        A placement of models to GPUs
     """
-    # Sort by per-model KV pressure weight (r/s), tie-break by larger size first
-    sorted_models = sorted(models, key=lambda m: (m.req_rate / m.slo, m.model_size), reverse=True)
 
-    placement = {gpu_id: [] for gpu_id in range(gpu_num)}
-    mem = [GPU_MEM_SIZE for _ in range(gpu_num)]     # remaining memory per GPU
-    load = [0.0 for _ in range(gpu_num)]            # sum of r_j / s_j per GPU
+    # Sort by worst-case impact if placed alone: (r/slo) / (GPU_MEM - size)
+    # Higher impact first to make globally careful decisions early.
+    sorted_models = sorted(
+        models,
+        key=lambda m: (m.req_rate / m.slo) / max(GPU_MEM_SIZE - m.model_size, 1e-9),
+        reverse=True,
+    )
+
+    # Per-GPU states
+    placement = {i: [] for i in range(gpu_num)}
+    rem_mem = [GPU_MEM_SIZE] * gpu_num
+    weighted = [0.0] * gpu_num
+    current_kvpr = [0.0] * gpu_num  # weighted[i] / rem_mem[i] (inf if rem_mem == 0)
 
     for model in sorted_models:
+        s = model.model_size
         w = model.req_rate / model.slo
-        size = model.model_size
-
-        # Current KVPR per GPU before placing this model
-        cur_ratio = [(load[g] / mem[g]) if mem[g] > 0 else float('inf') for g in range(gpu_num)]
 
         best_idx = None
-        best_obj = float('inf')
-        best_mem_left = -1.0
+        best_max = float('inf')
+        best_new_kv = float('inf')
+        best_new_rem = -1
 
-        for g in range(gpu_num):
-            if size <= mem[g]:
-                new_mem = mem[g] - size
-                new_ratio_g = (load[g] + w) / new_mem if new_mem > 0 else float('inf')
-                # Max KVPR across all GPUs if we place this model on GPU g
-                other_max = max(cur_ratio[j] for j in range(gpu_num) if j != g) if gpu_num > 1 else 0.0
-                candidate = new_ratio_g if new_ratio_g > other_max else other_max
+        for i in range(gpu_num):
+            if s <= rem_mem[i]:
+                new_rem = rem_mem[i] - s
+                new_kv = (weighted[i] + w) / new_rem if new_rem > 0 else float('inf')
 
-                # Minimize resulting max-KVPR; tie-break by leaving more memory
-                if candidate < best_obj or (candidate == best_obj and new_mem > best_mem_left):
-                    best_obj = candidate
-                    best_idx = g
-                    best_mem_left = new_mem
+                # Compute max KVPR across GPUs if we assign to GPU i
+                temp_max = new_kv
+                for j in range(gpu_num):
+                    if j == i:
+                        continue
+                    if current_kvpr[j] > temp_max:
+                        temp_max = current_kvpr[j]
+
+                # Choose the assignment that minimizes the resulting global max KVPR.
+                # Tie-break: smaller new_kv on the chosen GPU, then larger remaining mem.
+                if (temp_max < best_max or
+                    (temp_max == best_max and (new_kv < best_new_kv or
+                                               (new_kv == best_new_kv and new_rem > best_new_rem)))):
+                    best_max = temp_max
+                    best_idx = i
+                    best_new_kv = new_kv
+                    best_new_rem = new_rem
 
         if best_idx is None:
             raise ValueError(
                 f"Unable to place model of size {model.model_size} GB on any GPU. "
-                f"Remaining per-GPU memory: {mem}"
+                f"Remaining per-GPU memory: {rem_mem}"
             )
 
         placement[best_idx].append(model)
-        load[best_idx] += w
-        mem[best_idx] -= size
+        rem_mem[best_idx] -= s
+        weighted[best_idx] += w
+        current_kvpr[best_idx] = (weighted[best_idx] / rem_mem[best_idx]) if rem_mem[best_idx] > 0 else float('inf')
 
     return placement
 

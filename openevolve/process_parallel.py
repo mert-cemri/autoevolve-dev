@@ -174,111 +174,264 @@ def _run_iteration_worker(
         current_paradigms = db_snapshot.get("current_paradigms", [])
         paradigm_index = db_snapshot.get("paradigm_index", 0)
         
-        # Build prompt
-        prompt = _worker_prompt_sampler.build_prompt(
-            current_program=parent.code,
-            parent_program=parent.code,
-            program_metrics=parent.metrics,
-            previous_programs=[p.to_dict() for p in best_programs_only],
-            top_programs=[p.to_dict() for p in programs_for_prompt],
-            inspirations=[p.to_dict() for p in inspirations],
-            language=_worker_config.language,
-            evolution_round=iteration,
-            diff_based_evolution=_worker_config.diff_based_evolution,
-            program_artifacts=parent_artifacts,
-            feature_dimensions=db_snapshot.get("feature_dimensions", []),
-            is_stagnant=is_stagnant,
-            best_program_code=best_program_code,
-            best_score=best_score,
-            current_paradigms=current_paradigms,
-            paradigm_index=paradigm_index,
-        )
-
         iteration_start = time.time()
-
-        # Generate code modification (sync wrapper for async)
-        try:
-            llm_response = asyncio.run(
-                _worker_llm_ensemble.generate_with_context(
-                    system_message=prompt["system"],
-                    messages=[{"role": "user", "content": prompt["user"]}],
+        max_retries = getattr(_worker_config, 'max_error_retries', 2)
+        error_context = None
+        
+        # Get stagnation logger for retry logging (same logger instance)
+        stagnation_logger = logging.getLogger(f"{__name__}.stagnation")
+        
+        # Retry loop for error recovery
+        for retry_attempt in range(max_retries + 1):
+            # Log retry trigger
+            if retry_attempt > 0:
+                paradigm_info = ""
+                if current_paradigms and len(current_paradigms) > 0:
+                    paradigm = current_paradigms[paradigm_index % len(current_paradigms)]
+                    paradigm_info = f" | Paradigm: {paradigm.get('idea', 'N/A')[:60]}"
+                
+                error_msg_short = error_context[:200] if error_context else "Unknown error"
+                stagnation_logger.info(
+                    f"RETRY_TRIGGERED | Iteration {iteration} | "
+                    f"Attempt {retry_attempt + 1}/{max_retries + 1} | "
+                    f"Error: {error_msg_short}{paradigm_info}"
                 )
+            
+            # Build prompt (with error context if retrying)
+            prompt = _worker_prompt_sampler.build_prompt(
+                current_program=parent.code,
+                parent_program=parent.code,
+                program_metrics=parent.metrics,
+                previous_programs=[p.to_dict() for p in best_programs_only],
+                top_programs=[p.to_dict() for p in programs_for_prompt],
+                inspirations=[p.to_dict() for p in inspirations],
+                language=_worker_config.language,
+                evolution_round=iteration,
+                diff_based_evolution=_worker_config.diff_based_evolution,
+                program_artifacts=parent_artifacts,
+                feature_dimensions=db_snapshot.get("feature_dimensions", []),
+                is_stagnant=is_stagnant,
+                best_program_code=best_program_code,
+                best_score=best_score,
+                current_paradigms=current_paradigms,
+                paradigm_index=paradigm_index,
+                error_context=error_context,
             )
-        except Exception as e:
-            logger.error(f"LLM generation failed: {e}")
-            return SerializableResult(error=f"LLM generation failed: {str(e)}", iteration=iteration)
 
-        # Check for None response
-        if llm_response is None:
-            return SerializableResult(error="LLM returned None response", iteration=iteration)
+            # Generate code modification (sync wrapper for async)
+            try:
+                llm_response = asyncio.run(
+                    _worker_llm_ensemble.generate_with_context(
+                        system_message=prompt["system"],
+                        messages=[{"role": "user", "content": prompt["user"]}],
+                    )
+                )
+            except Exception as e:
+                logger.error(f"LLM generation failed: {e}")
+                if retry_attempt < max_retries:
+                    error_context = f"LLM generation failed: {str(e)}"
+                    continue
+                # Log final failure
+                stagnation_logger.warning(
+                    f"RETRY_EXHAUSTED | Iteration {iteration} | "
+                    f"Attempts: {max_retries + 1} | "
+                    f"Error: LLM generation failed: {str(e)[:200]}"
+                )
+                return SerializableResult(error=f"LLM generation failed: {str(e)}", iteration=iteration)
 
-        # Parse response based on evolution mode
-        if _worker_config.diff_based_evolution:
-            from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+            # Check for None response
+            if llm_response is None:
+                if retry_attempt < max_retries:
+                    error_context = "LLM returned None response"
+                    continue
+                # Log final failure
+                stagnation_logger.warning(
+                    f"RETRY_EXHAUSTED | Iteration {iteration} | "
+                    f"Attempts: {max_retries + 1} | "
+                    f"Error: LLM returned None response"
+                )
+                return SerializableResult(error="LLM returned None response", iteration=iteration)
 
-            diff_blocks = extract_diffs(llm_response)
-            if not diff_blocks:
+            # Parse response based on evolution mode
+            if _worker_config.diff_based_evolution:
+                from openevolve.utils.code_utils import extract_diffs, apply_diff, format_diff_summary
+
+                diff_blocks = extract_diffs(llm_response)
+                if not diff_blocks:
+                    if retry_attempt < max_retries:
+                        error_context = "No valid diffs found in response"
+                        continue
+                    # Log final failure
+                    stagnation_logger.warning(
+                        f"RETRY_EXHAUSTED | Iteration {iteration} | "
+                        f"Attempts: {max_retries + 1} | "
+                        f"Error: No valid diffs found in response"
+                    )
+                    return SerializableResult(
+                        error=f"No valid diffs found in response", iteration=iteration
+                    )
+
+                child_code = apply_diff(parent.code, llm_response)
+                changes_summary = format_diff_summary(diff_blocks)
+            else:
+                from openevolve.utils.code_utils import parse_full_rewrite
+
+                new_code = parse_full_rewrite(llm_response, _worker_config.language)
+                if not new_code:
+                    if retry_attempt < max_retries:
+                        error_context = "No valid code found in response"
+                        continue
+                    # Log final failure
+                    stagnation_logger.warning(
+                        f"RETRY_EXHAUSTED | Iteration {iteration} | "
+                        f"Attempts: {max_retries + 1} | "
+                        f"Error: No valid code found in response"
+                    )
+                    return SerializableResult(
+                        error=f"No valid code found in response", iteration=iteration
+                    )
+
+                child_code = new_code
+                changes_summary = "Full rewrite"
+
+            # Check code length
+            if len(child_code) > _worker_config.max_code_length:
+                if retry_attempt < max_retries:
+                    error_context = f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
+                    continue
+                # Log final failure
+                stagnation_logger.warning(
+                    f"RETRY_EXHAUSTED | Iteration {iteration} | "
+                    f"Attempts: {max_retries + 1} | "
+                    f"Error: Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})"
+                )
                 return SerializableResult(
-                    error=f"No valid diffs found in response", iteration=iteration
+                    error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})",
+                    iteration=iteration,
                 )
 
-            child_code = apply_diff(parent.code, llm_response)
-            changes_summary = format_diff_summary(diff_blocks)
-        else:
-            from openevolve.utils.code_utils import parse_full_rewrite
+            # Evaluate the child program
+            import uuid
 
-            new_code = parse_full_rewrite(llm_response, _worker_config.language)
-            if not new_code:
-                return SerializableResult(
-                    error=f"No valid code found in response", iteration=iteration
+            child_id = str(uuid.uuid4())
+            child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
+
+            # Get artifacts
+            artifacts = _worker_evaluator.get_pending_artifacts(child_id)
+
+            # Check for evaluation errors (clean detection - no regex)
+            score = child_metrics.get("combined_score", safe_numeric_average(child_metrics))
+            has_error = (
+                child_metrics.get("error") is not None or
+                child_metrics.get("timeout") is True or
+                (score == 0.0 and 
+                 artifacts and 
+                 (artifacts.get("stderr") or artifacts.get("traceback"))) or
+                (score == 0.0 and 
+                 child_metrics.get("success_rate", 1.0) == 0.0)  # Score 0 with 0 success rate = correctness issue, retry
+            )
+
+            # If no error, success - return result
+            if not has_error:
+                # Log retry success if this was a retry
+                if retry_attempt > 0:
+                    score = child_metrics.get("combined_score", safe_numeric_average(child_metrics))
+                    stagnation_logger.info(
+                        f"RETRY_SUCCESS | Iteration {iteration} | "
+                        f"Attempt {retry_attempt + 1}/{max_retries + 1} | "
+                        f"Score: {score:.6f}"
+                    )
+                
+                # Create child program
+                child_program = Program(
+                    id=child_id,
+                    code=child_code,
+                    language=_worker_config.language,
+                    parent_id=parent.id,
+                    generation=parent.generation + 1,
+                    metrics=child_metrics,
+                    iteration_found=iteration,
+                    metadata={
+                        "changes": changes_summary,
+                        "parent_metrics": parent.metrics,
+                        "island": parent_island,
+                        "retry_attempt": retry_attempt if retry_attempt > 0 else None,
+                    },
                 )
 
-            child_code = new_code
-            changes_summary = "Full rewrite"
+                iteration_time = time.time() - iteration_start
 
-        # Check code length
-        if len(child_code) > _worker_config.max_code_length:
+                return SerializableResult(
+                    child_program_dict=child_program.to_dict(),
+                    parent_id=parent.id,
+                    iteration_time=iteration_time,
+                    prompt=prompt,
+                    llm_response=llm_response,
+                    artifacts=artifacts,
+                    iteration=iteration,
+                )
+
+            # Error detected - prepare error context for retry
+            if retry_attempt < max_retries:
+                # Extract error message cleanly (no regex)
+                error_msg = None
+                if artifacts:
+                    error_msg = artifacts.get("stderr") or artifacts.get("traceback")
+                if not error_msg:
+                    error_msg = str(child_metrics.get("error", "")) or "Evaluation failed"
+                
+                if child_metrics.get("timeout"):
+                    error_context = f"Evaluation timed out after {_worker_config.evaluator.timeout}s. {error_msg if error_msg != 'Evaluation failed' else ''}"
+                else:
+                    error_context = f"Evaluation error: {error_msg}"
+                
+                logger.debug(f"Iteration {iteration} attempt {retry_attempt + 1} failed with error, retrying...")
+                continue
+
+            # All retries exhausted - return error result
+            # Log retry exhaustion
+            error_msg = None
+            if artifacts:
+                error_msg = artifacts.get("stderr") or artifacts.get("traceback")
+            if not error_msg:
+                error_msg = str(child_metrics.get("error", "")) or "Evaluation failed"
+            
+            error_msg_short = error_msg[:200] if error_msg else "Unknown error"
+            stagnation_logger.warning(
+                f"RETRY_EXHAUSTED | Iteration {iteration} | "
+                f"Attempts: {max_retries + 1} | "
+                f"Final error: {error_msg_short}"
+            )
+            
+            # Create child program with error metrics for tracking
+            child_program = Program(
+                id=child_id,
+                code=child_code,
+                language=_worker_config.language,
+                parent_id=parent.id,
+                generation=parent.generation + 1,
+                metrics=child_metrics,
+                iteration_found=iteration,
+                metadata={
+                    "changes": changes_summary,
+                    "parent_metrics": parent.metrics,
+                    "island": parent_island,
+                    "retry_attempt": retry_attempt,
+                    "error_retries_exhausted": True,
+                },
+            )
+
+            iteration_time = time.time() - iteration_start
+
             return SerializableResult(
-                error=f"Generated code exceeds maximum length ({len(child_code)} > {_worker_config.max_code_length})",
+                child_program_dict=child_program.to_dict(),
+                parent_id=parent.id,
+                iteration_time=iteration_time,
+                prompt=prompt,
+                llm_response=llm_response,
+                artifacts=artifacts,
                 iteration=iteration,
             )
-
-        # Evaluate the child program
-        import uuid
-
-        child_id = str(uuid.uuid4())
-        child_metrics = asyncio.run(_worker_evaluator.evaluate_program(child_code, child_id))
-
-        # Get artifacts
-        artifacts = _worker_evaluator.get_pending_artifacts(child_id)
-
-        # Create child program
-        child_program = Program(
-            id=child_id,
-            code=child_code,
-            language=_worker_config.language,
-            parent_id=parent.id,
-            generation=parent.generation + 1,
-            metrics=child_metrics,
-            iteration_found=iteration,
-            metadata={
-                "changes": changes_summary,
-                "parent_metrics": parent.metrics,
-                "island": parent_island,
-            },
-        )
-
-        iteration_time = time.time() - iteration_start
-
-        return SerializableResult(
-            child_program_dict=child_program.to_dict(),
-            parent_id=parent.id,
-            iteration_time=iteration_time,
-            prompt=prompt,
-            llm_response=llm_response,
-            artifacts=artifacts,
-            iteration=iteration,
-        )
 
     except Exception as e:
         logger.exception(f"Error in worker iteration {iteration}")
@@ -1055,6 +1208,10 @@ class ProcessParallelController:
                             'status': status,
                             'reason': reason
                         })
+                        
+                        # Keep only last 10 entries (very recent attempts only)
+                        if len(self.previously_tried_paradigms) > 10:
+                            self.previously_tried_paradigms = self.previously_tried_paradigms[-10:]
                         
                         # Log to stagnation logger
                         if self.stagnation_logger:

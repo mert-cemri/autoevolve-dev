@@ -6,6 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
+# removed unused imports
 
 
 def adaptive_filter(x, window_size=20):
@@ -38,62 +39,48 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Causal, low-latency quadratic trend-preserving smoother with slope-aware
-    reversal guard. Uses a precomputed exponentially-weighted quadratic LS
-    projection evaluated at the window end (minimizes lag), plus a guard
-    that suppresses small, noise-induced direction flips.
+    Causal, low-latency filter: recency-weighted mean with adaptive gain and
+    hysteresis to minimize spurious reversals while preserving real trends.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
-    W = window_size
-    n_out = len(x) - W + 1
-    y = np.zeros(n_out)
+    n = len(x) - window_size + 1
+    y = np.zeros(n)
 
-    # Precompute quadratic fitter on normalized time t in [-1, 1]
-    t = np.linspace(-1.0, 1.0, W)
-    X = np.stack([np.ones(W), t, t * t], axis=1)  # [W, 3]
-    w = np.exp(np.linspace(-2.0, 0.0, W))         # emphasize recent samples
-    sw = np.sqrt(w)
-    Xw = X * sw[:, None]
-    # Projection matrix for weighted LS
-    P = np.linalg.pinv(Xw.T @ Xw) @ Xw.T          # [3, W]
-    # Evaluation vectors at t_end = +1
-    v_end = np.array([1.0, 1.0, 1.0])
-    v_slope = np.array([0.0, 1.0, 2.0])
-    # FIR vectors operating on sw*window
-    h_val = v_end @ P
-    h_slope = v_slope @ P
+    # Exponential recency weights (favor latest samples)
+    w = np.exp(np.linspace(-2.0, 0.0, window_size))
+    w = w / w.sum()
+    eps = 1e-8
 
-    for i in range(n_out):
-        window = x[i:i + W].astype(float)
-        uw = window * sw
+    # Seed with first window estimate
+    prev_y = float(np.dot(w, x[:window_size]))
+    prev_slope = 0.0
+    y[0] = prev_y
 
-        # Endpoint estimate and local slope (both causal)
-        y_hat = float(h_val @ uw)
-        slope_hat = float(h_slope @ uw)
+    for i in range(1, n):
+        win = x[i : i + window_size]
+        m = float(np.dot(w, win))
 
-        # Robust local noise scale from first differences (MAD-based)
-        if W > 2:
-            d = np.diff(window)
-            med = np.median(d)
-            s = 1.4826 * np.median(np.abs(d - med)) + 1e-8
-        else:
-            s = np.std(window) + 1e-8
+        # Robust local noise scale via MAD
+        r = win - m
+        med = np.median(r)
+        s = 1.4826 * np.median(np.abs(r - med)) + eps
 
-        # False reversal guard: damp small, noise-like direction flips
-        if i > 1:
-            prev_diff = y[i - 1] - y[i - 2]
-            curr_diff = y_hat - y[i - 1]
-            flipped = np.sign(curr_diff) != np.sign(prev_diff)
-            small_change = abs(curr_diff) < 1.5 * s
-            weak_slope = abs(slope_hat) < 1.5 * s
-            if flipped and (small_change or weak_slope):
-                # Blend toward prior trend to avoid spurious reversal
-                y[i] = y[i - 1] + 0.3 * prev_diff
-                continue
+        # Adaptive responsiveness: larger movement vs noise -> higher gain
+        delta = m - prev_y
+        alpha = 0.2 + 0.8 * np.tanh(abs(delta) / (3.0 * s))
+        yi = prev_y + alpha * delta
 
-        y[i] = y_hat
+        # False reversal penalty (hysteresis on small sign flips)
+        slope = yi - prev_y
+        if np.sign(slope) != np.sign(prev_slope) and abs(slope) < 1.5 * s:
+            yi = prev_y + 0.3 * (yi - prev_y)
+            slope = yi - prev_y
+
+        y[i] = yi
+        prev_y = yi
+        prev_slope = slope
 
     return y
 

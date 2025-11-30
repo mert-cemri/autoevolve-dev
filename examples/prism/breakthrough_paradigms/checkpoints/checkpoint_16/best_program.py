@@ -3,108 +3,73 @@ GPU_MEM_SIZE = 80 # GB
 # EVOLVE-BLOCK-START
 
 def compute_model_placement(gpu_num, models):
-    """
-    Compute a model placement that minimizes the maximum KVPR across all GPUs.
+    # Minimize max KVPR via binary search on target T using a feasibility check:
+    # Feasible if we can pack items with size c_j = w_j + T*s_j into gpu bins with
+    # capacity T*GPU_MEM_SIZE, while also respecting memory s_j <= remaining_mem.
+    if gpu_num <= 0:
+        return {}
+    total_size = sum(m.model_size for m in models)
+    if total_size > gpu_num * GPU_MEM_SIZE:
+        raise ValueError("Total model size exceeds aggregate GPU memory")
+    for m in models:
+        if m.model_size > GPU_MEM_SIZE:
+            raise ValueError("Model size exceeds single GPU memory")
 
-    Args:
-        gpu_num: Number of GPUs
-        models: List of models to place
+    def try_place(T):
+        R = [GPU_MEM_SIZE] * gpu_num               # remaining memory
+        S = [T * GPU_MEM_SIZE] * gpu_num           # KVPR slack = T*R - W
+        P = {i: [] for i in range(gpu_num)}
+        items = sorted(models, key=lambda m: (m.req_rate / m.slo) + T * m.model_size, reverse=True)
+        for m in items:
+            s = m.model_size
+            w = m.req_rate / m.slo
+            c = w + T * s
+            best = None
+            best_res = float('inf')
+            for i in range(gpu_num):
+                if s <= R[i] and c <= S[i] + 1e-12:
+                    res = S[i] - c  # best-fit to tighten slack
+                    if res < best_res:
+                        best_res = res
+                        best = i
+            if best is None:
+                return None
+            P[best].append(m)
+            R[best] -= s
+            S[best] -= c
+        return P
 
-    Returns:
-        A placement of models to GPUs
-    """
-    # Greedy lookahead: place models by descending pressure (r/s), then size
-    sorted_models = sorted(models, key=lambda m: (m.req_rate / m.slo, m.model_size), reverse=True)
-
-    placement = {gpu_id: [] for gpu_id in range(gpu_num)}
-    mem = [GPU_MEM_SIZE for _ in range(gpu_num)]  # remaining memory per GPU
-    load = [0.0 for _ in range(gpu_num)]          # sum of r_j / s_j per GPU
-
-    def kv(num, den):
-        return num / den if den > 0 else float('inf')
-
-    for model in sorted_models:
-        w = model.req_rate / model.slo
-        s = model.model_size
-        cur_k = [kv(load[g], mem[g]) for g in range(gpu_num)]
-
-        best_idx, best_obj, best_mem_left = None, float('inf'), -1.0
-        for g in range(gpu_num):
-            if s <= mem[g]:
-                nm = mem[g] - s
-                cand_g = kv(load[g] + w, nm)
-                other_max = max(cur_k[:g] + cur_k[g+1:]) if gpu_num > 1 else 0.0
-                candidate = cand_g if cand_g > other_max else other_max
-                if candidate < best_obj or (candidate == best_obj and nm > best_mem_left):
-                    best_obj, best_idx, best_mem_left = candidate, g, nm
-
-        if best_idx is None:
-            raise ValueError(
-                f"Unable to place model of size {model.model_size} GB on any GPU. Remaining per-GPU memory: {mem}"
-            )
-
-        placement[best_idx].append(model)
-        load[best_idx] += w
-        mem[best_idx] -= s
-
-    # Local improvement: move models off the most pressured GPU when beneficial
-    def global_max():
-        return max(kv(load[i], mem[i]) for i in range(gpu_num)) if gpu_num > 0 else 0.0
-
-    improved = True
-    max_iters = sum(len(v) for v in placement.values()) * max(1, gpu_num)
-    iters = 0
-    while improved and iters < max_iters:
-        iters += 1
-        improved = False
-        kvprs = [kv(load[i], mem[i]) for i in range(gpu_num)]
-        src = max(range(gpu_num), key=lambda i: kvprs[i]) if gpu_num > 0 else None
-        if src is None or not placement[src]:
+    hi = 1.0
+    ans = try_place(hi)
+    tries = 0
+    while ans is None and hi < 1e12:
+        hi *= 2.0
+        ans = try_place(hi)
+        tries += 1
+        if tries > 60:
             break
-        current_max = kvprs[src]
+    if ans is None:
+        # Fallback: memory-only best-fit to guarantee feasibility when possible
+        R = [GPU_MEM_SIZE] * gpu_num
+        P = {i: [] for i in range(gpu_num)}
+        for m in sorted(models, key=lambda x: x.model_size, reverse=True):
+            idx = max((i for i in range(gpu_num) if m.model_size <= R[i]), key=lambda i: R[i], default=None)
+            if idx is None:
+                raise ValueError("Unable to place model by memory")
+            P[idx].append(m)
+            R[idx] -= m.model_size
+        return P
 
-        best_move = None
-        best_value = current_max
-        # Try moving any single model from the most pressured GPU to another GPU
-        for m in placement[src]:
-            w = m.req_rate / m.slo
-            s = m.model_size
-            for dst in range(gpu_num):
-                if dst == src or s > mem[dst]:
-                    continue
-                new_max = 0.0
-                for i in range(gpu_num):
-                    if i == src:
-                        den = mem[src] + s
-                        num = load[src] - w
-                    elif i == dst:
-                        den = mem[dst] - s
-                        num = load[dst] + w
-                    else:
-                        den = mem[i]
-                        num = load[i]
-                    val = float('inf') if den <= 0 else (num / den)
-                    if val > new_max:
-                        new_max = val
-                        # early break if already worse than best found
-                if new_max + 1e-12 < best_value:
-                    best_value = new_max
-                    best_move = (m, dst)
-
-        if best_move is not None:
-            m, dst = best_move
-            # apply the move
-            placement[src].remove(m)
-            placement[dst].append(m)
-            w = m.req_rate / m.slo
-            s = m.model_size
-            load[src] -= w
-            mem[src] += s
-            load[dst] += w
-            mem[dst] -= s
-            improved = True
-
-    return placement
+    lo = 0.0
+    for _ in range(25):
+        mid = (lo + hi) / 2.0
+        cand = try_place(mid)
+        if cand is not None:
+            hi = mid
+            ans = cand
+        else:
+            lo = mid
+    return ans
 
 # EVOLVE-BLOCK-END
 

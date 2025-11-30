@@ -3,127 +3,73 @@ GPU_MEM_SIZE = 80 # GB
 # EVOLVE-BLOCK-START
 
 def compute_model_placement(gpu_num, models):
-    """
-    Compute a model placement that minimizes the maximum KVPR across all GPUs.
+    # Minimize max KVPR via binary search on target T using a feasibility check:
+    # Feasible if we can pack items with size c_j = w_j + T*s_j into gpu bins with
+    # capacity T*GPU_MEM_SIZE, while also respecting memory s_j <= remaining_mem.
+    if gpu_num <= 0:
+        return {}
+    total_size = sum(m.model_size for m in models)
+    if total_size > gpu_num * GPU_MEM_SIZE:
+        raise ValueError("Total model size exceeds aggregate GPU memory")
+    for m in models:
+        if m.model_size > GPU_MEM_SIZE:
+            raise ValueError("Model size exceeds single GPU memory")
 
-    Args:
-        gpu_num: Number of GPUs
-        models: List of models to place
+    def try_place(T):
+        R = [GPU_MEM_SIZE] * gpu_num               # remaining memory
+        S = [T * GPU_MEM_SIZE] * gpu_num           # KVPR slack = T*R - W
+        P = {i: [] for i in range(gpu_num)}
+        items = sorted(models, key=lambda m: (m.req_rate / m.slo) + T * m.model_size, reverse=True)
+        for m in items:
+            s = m.model_size
+            w = m.req_rate / m.slo
+            c = w + T * s
+            best = None
+            best_res = float('inf')
+            for i in range(gpu_num):
+                if s <= R[i] and c <= S[i] + 1e-12:
+                    res = S[i] - c  # best-fit to tighten slack
+                    if res < best_res:
+                        best_res = res
+                        best = i
+            if best is None:
+                return None
+            P[best].append(m)
+            R[best] -= s
+            S[best] -= c
+        return P
 
-    Returns:
-        A placement of models to GPUs
-    """
-    import numpy as np
+    hi = 1.0
+    ans = try_place(hi)
+    tries = 0
+    while ans is None and hi < 1e12:
+        hi *= 2.0
+        ans = try_place(hi)
+        tries += 1
+        if tries > 60:
+            break
+    if ans is None:
+        # Fallback: memory-only best-fit to guarantee feasibility when possible
+        R = [GPU_MEM_SIZE] * gpu_num
+        P = {i: [] for i in range(gpu_num)}
+        for m in sorted(models, key=lambda x: x.model_size, reverse=True):
+            idx = max((i for i in range(gpu_num) if m.model_size <= R[i]), key=lambda i: R[i], default=None)
+            if idx is None:
+                raise ValueError("Unable to place model by memory")
+            P[idx].append(m)
+            R[idx] -= m.model_size
+        return P
 
-    def kv_after(l, r):
-        return float('inf') if r <= 0 else (l / r)
-
-    def greedy_given_order(order):
-        placement = {gpu_id: [] for gpu_id in range(gpu_num)}
-        rem_mem = [GPU_MEM_SIZE for _ in range(gpu_num)]
-        load = [0.0 for _ in range(gpu_num)]
-
-        for model in order:
-            w = model.req_rate / model.slo
-            s = model.model_size
-            best_idx = None
-            best_max = float('inf')
-            best_local = float('inf')
-            best_mem_left = -1.0
-
-            for g in range(gpu_num):
-                if s > rem_mem[g]:
-                    continue
-                max_k = 0.0
-                local_k = 0.0
-                for h in range(gpu_num):
-                    num = load[h] + (w if h == g else 0.0)
-                    den = rem_mem[h] - (s if h == g else 0.0)
-                    kv = kv_after(num, den)
-                    if h == g:
-                        local_k = kv
-                    if kv > max_k:
-                        max_k = kv
-
-                new_mem = rem_mem[g] - s
-                if (max_k < best_max or
-                    (max_k == best_max and (local_k < best_local or
-                                            (local_k == best_local and new_mem > best_mem_left)))):
-                    best_max = max_k
-                    best_local = local_k
-                    best_idx = g
-                    best_mem_left = new_mem
-
-            if best_idx is None:
-                return None, float('inf')
-
-            placement[best_idx].append(model)
-            load[best_idx] += w
-            rem_mem[best_idx] -= s
-
-        # Local improvement: light pass to reduce worst KVPR
-        kvprs = [kv_after(load[g], rem_mem[g]) for g in range(gpu_num)]
-        for _ in range(50):
-            worst = max(range(gpu_num), key=lambda g: kvprs[g])
-            current_max = kvprs[worst]
-            improved = False
-            for m in list(placement[worst]):
-                w = m.req_rate / m.slo
-                s = m.model_size
-                for j in range(gpu_num):
-                    if j == worst or s > rem_mem[j]:
-                        continue
-                    new_load_w = load[worst] - w
-                    new_mem_w = rem_mem[worst] + s
-                    new_load_j = load[j] + w
-                    new_mem_j = rem_mem[j] - s
-                    if new_mem_j <= 0:
-                        continue
-                    kv_w = kv_after(new_load_w, new_mem_w)
-                    kv_j = kv_after(new_load_j, new_mem_j)
-                    new_max = max(kv_w, kv_j)
-                    for k in range(gpu_num):
-                        if k != worst and k != j and kvprs[k] > new_max:
-                            new_max = kvprs[k]
-                    if new_max + 1e-12 < current_max:
-                        placement[worst].remove(m)
-                        placement[j].append(m)
-                        load[worst], rem_mem[worst] = new_load_w, new_mem_w
-                        load[j], rem_mem[j] = new_load_j, new_mem_j
-                        kvprs[worst], kvprs[j] = kv_w, kv_j
-                        improved = True
-                        break
-                if improved:
-                    break
-            if not improved:
-                break
-
-        max_k = max(kvprs) if gpu_num > 0 else 0.0
-        return placement, max_k
-
-    # Baseline deterministic order: sort by impact (r/s, then size)
-    base_order = sorted(models, key=lambda m: ((m.req_rate / m.slo), m.model_size), reverse=True)
-    best_placement, best_obj = greedy_given_order(base_order)
-
-    # Multi-start randomized greedy using numpy.random.permutation
-    np.random.seed(0)  # fixed seed for reproducibility
-    n = len(models)
-    restarts = 24 if n <= 40 else 32
-    for _ in range(restarts):
-        perm = np.random.permutation(n)
-        random_order = [models[i] for i in perm]
-        pl, obj = greedy_given_order(random_order)
-        if obj < best_obj:
-            best_placement, best_obj = pl, obj
-
-    if best_placement is None:
-        # Fallback to baseline; if it fails, raise an informative error
-        pl, obj = greedy_given_order(base_order)
-        if pl is None:
-            raise ValueError("Unable to place models on available GPUs with given memory.")
-        best_placement = pl
-
-    return best_placement
+    lo = 0.0
+    for _ in range(25):
+        mid = (lo + hi) / 2.0
+        cand = try_place(mid)
+        if cand is not None:
+            hi = mid
+            ans = cand
+        else:
+            lo = mid
+    return ans
 
 # EVOLVE-BLOCK-END
 

@@ -6,7 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-# unused imports removed
+
 
 
 def adaptive_filter(x, window_size=20):
@@ -39,11 +39,9 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Causal polynomial trend-preserving smoother with reversal guard.
-
-    Uses exponentially weighted least-squares quadratic fit on each sliding
-    window and evaluates at the window end (minimal added lag). A guard
-    penalizes small, noise-induced direction flips to reduce false reversals.
+    Causal adaptive trend-preserving filter.
+    Combines right-edge linear regression prediction with adaptive EMA and
+    a small hysteresis to curb noise-induced reversals.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
@@ -52,39 +50,62 @@ def enhanced_filter_with_trend_preservation(x, window_size=20):
     n_out = len(x) - W + 1
     y = np.zeros(n_out)
 
-    # Precompute causal quadratic fitter as a single FIR over the window end.
-    t = np.linspace(-1.0, 1.0, W)
-    X = np.stack([np.ones(W), t, t * t], axis=1)  # [W, 3]
-    w = np.exp(np.linspace(-2.0, 0.0, W))         # emphasize recent samples
-    sw = np.sqrt(w)
-    Xw = X * sw[:, None]
-    # Projection for weighted LS: beta = pinv(Xw)^T @ (sw * window)
-    P = np.linalg.pinv(Xw.T @ Xw) @ Xw.T          # [3, W]
-    v_end = np.array([1.0, 1.0, 1.0])             # evaluate at t=+1 (window end)
-    h = v_end @ P                                  # [W] FIR acting on sw*window
+    # Precompute time indexes and LS constants for speed
+    t = np.arange(W, dtype=float)
+    S0 = float(W)
+    S1 = float(np.sum(t))
+    S2 = float(np.sum(t * t))
+    denom = S0 * S2 - S1 * S1 + 1e-12  # avoid divide-by-zero
 
+    # Exponential weights for EMA fallback (more emphasis on recent samples)
+    w = np.exp(np.linspace(-3.0, 0.0, W))
+    w /= np.sum(w)
+
+    # Parameters controlling adaptivity and reversal damping
+    tau = 0.75   # noise threshold multiplier for reversal detection
+    beta = 0.6   # how much of previous slope to keep on weak reversals
+    eps = 1e-12
+
+    prev_slope = 0.0
     for i in range(n_out):
-        window = x[i:i + W]
-        y_hat = h @ (window * sw)
+        win = x[i : i + W].astype(float)
 
-        # Robust local noise scale from first differences (MAD-based).
-        if W > 2:
-            d = np.diff(window)
-            med = np.median(d)
-            s = 1.4826 * np.median(np.abs(d - med)) + 1e-8
+        # Right-edge linear regression (order-1 Savitzky-Golay, causal)
+        Sy = float(np.sum(win))
+        Sxy = float(np.sum(t * win))
+        a = (S0 * Sxy - S1 * Sy) / denom   # slope
+        b = (Sy - a * S1) / S0             # intercept
+        y_pred = a * (W - 1) + b           # prediction at right edge
+
+        # Model fit quality to set mix factor
+        fit = a * t + b
+        res = win - fit
+        noise_var = float(np.var(res))
+        total_var = float(np.var(win)) + eps
+        expl = 1.0 - min(1.0, noise_var / total_var)  # 0..1 how linear the window is
+
+        # EMA fallback (robust to nonlinearity and noise bursts)
+        ema = float(np.sum(win * w))
+
+        # Adaptive blend: if trend is clear, favor regression; else favor EMA
+        alpha = 0.25 + 0.75 * expl  # keep some EMA always for robustness
+        y_tent = alpha * y_pred + (1.0 - alpha) * ema
+
+        # Hysteresis to prevent spurious reversals
+        if i > 0:
+            slope = y_tent - y[i - 1]
+            # detect weak sign flip relative to window variation
+            if prev_slope * slope < 0.0:
+                thr = tau * float(np.std(win) + eps)
+                if abs(slope) < thr:
+                    # damp the reversal: project partially along previous slope
+                    slope = beta * prev_slope
+                    y_tent = y[i - 1] + slope
+            prev_slope = slope
         else:
-            s = np.std(window) + 1e-8
+            prev_slope = 0.0
 
-        # False reversal guard: suppress small, noise-like flips in direction.
-        if i > 1:
-            prev_diff = y[i - 1] - y[i - 2]
-            curr_diff = y_hat - y[i - 1]
-            if np.sign(curr_diff) != np.sign(prev_diff) and abs(curr_diff) < 1.5 * s:
-                # Blend toward prior trend to avoid spurious flip.
-                y[i] = y[i - 1] + 0.3 * prev_diff
-                continue
-
-        y[i] = y_hat
+        y[i] = y_tent
 
     return y
 

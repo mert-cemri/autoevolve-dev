@@ -1,244 +1,212 @@
 # EVOLVE-BLOCK-START
-"""Trust-constr optimized constructor for packing 26 circles in a unit square.
-
-Breakthrough idea implemented:
-- Single scipy.optimize.minimize call with method='trust-constr'
-- NonlinearConstraint for all pairwise non-overlap constraints with analytic sparse Jacobian
-- NonlinearConstraint for border constraints (each circle within the square) with analytic sparse Jacobian
-- Bounds on variables and strictly feasible initialization
-- Objective: maximize sum of radii (minimize negative sum)
-"""
+"""Constructor-based circle packing for n=26 circles using joint nonlinear optimization"""
 import numpy as np
 
-# SciPy imports used by the breakthrough idea
-from scipy.optimize import minimize, NonlinearConstraint, Bounds
-from scipy.sparse import coo_matrix
-
-
-def _hex_initial_centers(n):
-    """Deterministic 26-center hex grid initializer within [0,1]^2."""
-    r_grid = 1.0 / (2.0 + 5.0 * np.sqrt(3.0))  # ~0.0937: fits 6 staggered rows
-    s, h = 2 * r_grid, np.sqrt(3.0) * r_grid
-
+def _hex_initial_centers(n=26):
+    # 6 staggered rows: counts sum to 26
+    row_counts = [5, 4, 5, 4, 5, 3]
+    m = len(row_counts)
+    # Vertical-limited spacing
+    s_v = 1.0 / (1.0 + (m - 1) * (np.sqrt(3.0) / 2.0))
+    # Horizontal-limited spacing: s <= (1 - offset)/(c+1) with offset in {0, s/2}
+    # For odd rows with offset s/2, this becomes s <= 1/(c+1.5)
+    s_h = np.inf
+    for j, c in enumerate(row_counts):
+        if j % 2 == 0:
+            s_h = min(s_h, 1.0 / (c + 1.0))
+        else:
+            s_h = min(s_h, 1.0 / (c + 1.5))
+    s = 0.98 * min(s_v, s_h)
+    r = 0.5 * s
+    dy = (np.sqrt(3.0) / 2.0) * s
     centers = []
-    for row in range(6):
-        y = r_grid + row * h
-        x0 = r_grid if (row % 2 == 0) else 2 * r_grid
-        x = x0
-        # generate 5 or 4 per row
-        while x <= 1.0 - r_grid + 1e-12:
-            centers.append((x, y))
-            x += s
+    for j, c in enumerate(row_counts):
+        y = r + j * dy
+        offset = 0.0 if (j % 2 == 0) else s / 2.0
+        for i in range(c):
+            x = r + offset + i * s
+            centers.append([x, y])
     centers = np.array(centers, dtype=float)
-    # We typically get 27 points; drop the last to get exactly 26
-    if centers.shape[0] > n:
-        centers = centers[:n]
+    # Clamp within the unit square margins by tiny epsilon
+    eps = 1e-9
+    centers[:, 0] = np.clip(centers[:, 0], r + eps, 1 - r - eps)
+    centers[:, 1] = np.clip(centers[:, 1], r + eps, 1 - r - eps)
     return centers
 
-
-def _strict_feasible_radii(centers, margin=1e-4):
-    """Compute strictly feasible radii for given centers."""
-    x, y = centers[:, 0], centers[:, 1]
-    border = np.minimum.reduce([x, y, 1 - x, 1 - y])
+def _feasible_small_radii(centers):
+    n = len(centers)
+    x = centers[:, 0]
+    y = centers[:, 1]
+    b = np.minimum.reduce([x, y, 1 - x, 1 - y])
     # Pairwise distances
-    D = np.linalg.norm(centers[:, None, :] - centers[None, :, :], axis=2)
-    np.fill_diagonal(D, np.inf)
-    nn = D.min(axis=1)
-    # Feasible radii: half nearest neighbor distance and border, then apply margin
-    r = np.minimum(border, 0.5 * nn) - margin
-    r = np.clip(r, 1e-8, 0.5)
-    return r
-
+    d = np.linalg.norm(centers[:, None, :] - centers[None, :, :], axis=2)
+    with np.errstate(invalid="ignore"):
+        d[d == 0] = np.inf
+    dmin = np.min(d[np.isfinite(d)]) if np.isfinite(d).any() else 1.0
+    # Strictly feasible small radii (respect borders and pairwise)
+    r0 = np.minimum(0.45 * b, 0.25 * dmin)
+    r0 = np.maximum(r0, 1e-6)
+    return r0
 
 def construct_packing():
     """
-    Optimize positions and radii of 26 circles using trust-constr with analytic Jacobians.
-    Returns:
-        centers: (26, 2) float array
-        radii: (26,) float array
-        sum_radii: float
+    Construct an arrangement of 26 circles in a unit square by solving a
+    single joint nonlinear program over centers and radii:
+      maximize sum(r_i) subject to
+        0 <= x_i,y_i <= 1
+        0 <= r_i <= 0.5
+        r_i <= x_i, r_i <= 1-x_i, r_i <= y_i, r_i <= 1-y_i
+        r_i + r_j <= ||(x_i,y_i) - (x_j,y_j)|| for all i<j
+    Uses scipy.optimize.minimize with trust-constr or SLSQP as fallback.
     """
     n = 26
-    dim = 3 * n
-    eps = 1e-8  # safety margin in constraints to ensure strict feasibility
-
-    # Initial strictly feasible guess
     centers0 = _hex_initial_centers(n)
-    r0 = _strict_feasible_radii(centers0, margin=5e-4)
-    x0 = np.empty(dim, dtype=float)
-    x0[0::3] = centers0[:, 0]
-    x0[1::3] = centers0[:, 1]
-    x0[2::3] = r0
+    r0 = _feasible_small_radii(centers0)
 
-    # Objective: maximize sum(r_i) -> minimize -sum(r_i)
-    def fun(x):
-        return -np.sum(x[2::3])
+    # Decision vector x = [x1,y1, ..., xn,yn, r1,...,rn]
+    x0 = np.concatenate([centers0.ravel(), r0])
 
-    # Analytic gradient of objective
-    def jac_fun(x):
-        g = np.zeros_like(x)
-        g[2::3] = -1.0
+    # Objective: minimize -sum(r)
+    def obj(z):
+        r = z[2 * n :]
+        return -float(np.sum(r))
+
+    # Vectorized inequality constraints fun(z) >= 0
+    # Border constraints: xi - ri >= 0, 1 - xi - ri >= 0, yi - ri >= 0, 1 - yi - ri >= 0
+    def border_fun(z):
+        xy = z[: 2 * n].reshape(n, 2)
+        r = z[2 * n :]
+        xi = xy[:, 0]
+        yi = xy[:, 1]
+        g = np.empty(4 * n, dtype=float)
+        g[0::4] = xi - r
+        g[1::4] = 1.0 - xi - r
+        g[2::4] = yi - r
+        g[3::4] = 1.0 - yi - r
         return g
 
-    # Bounds for variables: 0 <= x_i,y_i <= 1; r_i in [rmin, 0.5]
-    rmin = 1e-8
-    lb = np.zeros(dim)
-    ub = np.ones(dim)
-    lb[2::3] = rmin
-    ub[2::3] = 0.5
-    bnds = Bounds(lb, ub)
+    # Pairwise non-overlap: ||ci - cj|| - (ri + rj) >= 0 for all i<j
+    # Precompute index pairs
+    idx_i, idx_j = np.triu_indices(n, k=1)
+    def pair_fun(z):
+        xy = z[: 2 * n].reshape(n, 2)
+        r = z[2 * n :]
+        diff = xy[idx_i] - xy[idx_j]
+        d = np.sqrt((diff[:, 0] ** 2) + (diff[:, 1] ** 2))
+        return d - (r[idx_i] + r[idx_j])
 
-    # Precompute all unordered pairs (i, j), i < j
-    pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
-    m_pairs = len(pairs)
+    # Bounds: centers in [0,1], radii in [0,0.5]
+    lb = np.zeros(2 * n + n, dtype=float)
+    ub = np.ones(2 * n + n, dtype=float)
+    ub[: 2 * n] = 1.0
+    ub[2 * n :] = 0.5
 
-    # Pairwise non-overlap constraints: (xi-xj)^2 + (yi-yj)^2 - (ri+rj)^2 >= eps
-    def pairs_fun(x):
-        xv = x[0::3]
-        yv = x[1::3]
-        rv = x[2::3]
-        out = np.empty(m_pairs, dtype=float)
-        for k, (i, j) in enumerate(pairs):
-            dx = xv[i] - xv[j]
-            dy = yv[i] - yv[j]
-            s = rv[i] + rv[j]
-            out[k] = dx * dx + dy * dy - s * s
-        return out
+    # Optimize
+    used_solver = None
+    result = None
+    try:
+        from scipy.optimize import minimize, Bounds, NonlinearConstraint
+        bnds = Bounds(lb, ub)
+        cons = [
+            NonlinearConstraint(border_fun, 0.0, np.inf),
+            NonlinearConstraint(pair_fun, 0.0, np.inf),
+        ]
+        # trust-constr often handles many constraints robustly
+        result = minimize(
+            obj,
+            x0,
+            method="trust-constr",
+            jac="2-point",
+            hess=None,
+            bounds=bnds,
+            constraints=cons,
+            options={"maxiter": 1000, "verbose": 0, "xtol": 1e-10, "gtol": 1e-10},
+        )
+        used_solver = "trust-constr"
+        # Fallback to SLSQP if not successful
+        if not result.success:
+            result = minimize(
+                obj,
+                x0,
+                method="SLSQP",
+                bounds=list(zip(lb, ub)),
+                constraints=(
+                    {"type": "ineq", "fun": border_fun},
+                    {"type": "ineq", "fun": pair_fun},
+                ),
+                options={"maxiter": 1000, "ftol": 1e-9, "disp": False},
+            )
+            used_solver = "SLSQP"
+    except Exception:
+        # SciPy unavailable: fall back to deterministic constructor
+        centers = centers0
+        radii = compute_max_radii(centers0)
+        return centers, radii, float(np.sum(radii))
 
-    def pairs_jac(x):
-        xv = x[0::3]
-        yv = x[1::3]
-        rv = x[2::3]
-        # Each constraint has 6 nonzeros
-        rows = np.empty(6 * m_pairs, dtype=int)
-        cols = np.empty(6 * m_pairs, dtype=int)
-        data = np.empty(6 * m_pairs, dtype=float)
-        idx = 0
-        for k, (i, j) in enumerate(pairs):
-            dx = xv[i] - xv[j]
-            dy = yv[i] - yv[j]
-            rs = rv[i] + rv[j]
-            # d/dx_i
-            rows[idx] = k; cols[idx] = 3 * i; data[idx] = 2.0 * dx; idx += 1
-            # d/dy_i
-            rows[idx] = k; cols[idx] = 3 * i + 1; data[idx] = 2.0 * dy; idx += 1
-            # d/dr_i
-            rows[idx] = k; cols[idx] = 3 * i + 2; data[idx] = -2.0 * rs; idx += 1
-            # d/dx_j
-            rows[idx] = k; cols[idx] = 3 * j; data[idx] = -2.0 * dx; idx += 1
-            # d/dy_j
-            rows[idx] = k; cols[idx] = 3 * j + 1; data[idx] = -2.0 * dy; idx += 1
-            # d/dr_j
-            rows[idx] = k; cols[idx] = 3 * j + 2; data[idx] = -2.0 * rs; idx += 1
-        return coo_matrix((data, (rows, cols)), shape=(m_pairs, dim))
+    z = result.x if result is not None else x0
+    # Extract and clip
+    centers_opt = z[: 2 * n].reshape(n, 2)
+    radii_opt = z[2 * n :]
 
-    pair_cons = NonlinearConstraint(
-        pairs_fun, lb=np.full(m_pairs, eps), ub=np.inf, jac=pairs_jac
+    # Clip to bounds to be extra-safe
+    centers_opt = np.clip(centers_opt, 0.0, 1.0)
+    # Enforce border limits
+    border = np.minimum.reduce(
+        [centers_opt[:, 0], centers_opt[:, 1], 1 - centers_opt[:, 0], 1 - centers_opt[:, 1]]
     )
+    radii_opt = np.clip(radii_opt, 0.0, border)
 
-    # Border constraints for each circle i:
-    # g1_i = x_i - r_i >= eps
-    # g2_i = y_i - r_i >= eps
-    # g3_i = 1 - x_i - r_i >= eps
-    # g4_i = 1 - y_i - r_i >= eps
-    m_border = 4 * n
+    # Final feasibility polish: recompute max radii for these centers
+    radii_final = compute_max_radii(centers_opt)
+    sum_radii = float(np.sum(radii_final))
+    return centers_opt, radii_final, sum_radii
 
-    def border_fun(x):
-        xv = x[0::3]
-        yv = x[1::3]
-        rv = x[2::3]
-        out = np.empty(m_border, dtype=float)
-        # x - r
-        out[0:n] = xv - rv
-        # y - r
-        out[n:2 * n] = yv - rv
-        # 1 - x - r
-        out[2 * n:3 * n] = 1.0 - xv - rv
-        # 1 - y - r
-        out[3 * n:4 * n] = 1.0 - yv - rv
-        return out
 
-    def border_jac(x):
-        rows = []
-        cols = []
-        data = []
-        # For each i, add entries for the four constraints
+def compute_max_radii(centers, tol=1e-12, max_iter=1000):
+    """
+    Compute the maximum possible radii for fixed centers such that they don't overlap
+    and stay within the unit square by monotone constraint propagation to the greatest fixed point:
+        maximize sum r_i
+        s.t. 0 <= r_i <= b_i, and r_i + r_j <= d_ij
+    """
+    n = centers.shape[0]
+    b = np.minimum.reduce([centers[:, 0], centers[:, 1], 1 - centers[:, 0], 1 - centers[:, 1]])
+    b = np.maximum(b, 0.0)
+    r = b.copy()
+
+    d = np.linalg.norm(centers[:, None, :] - centers[None, :, :], axis=2)
+
+    for _ in range(max_iter):
+        changed = False
         for i in range(n):
-            xi = 3 * i
-            yi = 3 * i + 1
-            ri = 3 * i + 2
-            # g1_i = x_i - r_i
-            rows += [i, i]
-            cols += [xi, ri]
-            data += [1.0, -1.0]
-            # g2_i = y_i - r_i
-            rows += [n + i, n + i]
-            cols += [yi, ri]
-            data += [1.0, -1.0]
-            # g3_i = 1 - x_i - r_i
-            rows += [2 * n + i, 2 * n + i]
-            cols += [xi, ri]
-            data += [-1.0, -1.0]
-            # g4_i = 1 - y_i - r_i
-            rows += [3 * n + i, 3 * n + i]
-            cols += [yi, ri]
-            data += [-1.0, -1.0]
-        return coo_matrix((np.array(data), (np.array(rows), np.array(cols))), shape=(m_border, dim))
-
-    border_cons = NonlinearConstraint(
-        border_fun, lb=np.full(m_border, eps), ub=np.inf, jac=border_jac
-    )
-
-    # Solve with trust-constr
-    res = minimize(
-        fun, x0,
-        method='trust-constr',
-        jac=jac_fun,
-        bounds=bnds,
-        constraints=[pair_cons, border_cons],
-        options={'maxiter': 10000, 'gtol': 1e-10, 'xtol': 1e-12, 'barrier_tol': 1e-12, 'verbose': 0}
-    )
-
-    x_opt = res.x.copy()
-
-    # Final tiny feasibility polish: conservative shrink to eliminate any residual violations
-    centers = np.stack([x_opt[0::3], x_opt[1::3]], axis=1)
-    radii = x_opt[2::3].copy()
-
-    def enforce_feasible(centers_, r_, passes=2, safety=5e-9):
-        n_ = centers_.shape[0]
-        for _ in range(passes):
-            # border limits
-            x = centers_[:, 0]; y = centers_[:, 1]
-            border_ub = np.minimum.reduce([x, y, 1 - x, 1 - y]) - safety
-            border_ub = np.maximum(border_ub, rmin)
-            # pairwise limits
-            D = np.linalg.norm(centers_[:, None, :] - centers_[None, :, :], axis=2)
-            np.fill_diagonal(D, np.inf)
-            for i in range(n_):
-                # allowed by neighbors
-                allowed = border_ub[i]
-                # d_ij - r_j
-                tmp = D[i] - r_
-                allowed = min(allowed, np.min(tmp))
-                r_[i] = min(r_[i], max(rmin, allowed - safety))
-        return r_
-
-    radii = enforce_feasible(centers, radii, passes=2, safety=5e-9)
-
-    sum_radii = float(np.sum(radii))
-    return centers, radii, sum_radii
-
-
-def compute_max_radii(centers):
-    """
-    Compatibility helper: compute border-limited radii (no pairwise checks).
-    """
-    x = centers[:, 0]
-    y = centers[:, 1]
-    return np.minimum.reduce([x, y, 1 - x, 1 - y])
-
-
+            for j in range(i + 1, n):
+                dij = d[i, j]
+                if dij <= 0:
+                    if r[i] >= r[j]:
+                        if r[i] > tol:
+                            r[i] = 0.0
+                            changed = True
+                    else:
+                        if r[j] > tol:
+                            r[j] = 0.0
+                            changed = True
+                    continue
+                excess = r[i] + r[j] - dij
+                if excess > tol:
+                    if r[i] >= r[j]:
+                        new_ri = max(0.0, dij - r[j])
+                        if new_ri < r[i] - tol:
+                            r[i] = new_ri
+                            changed = True
+                    else:
+                        new_rj = max(0.0, dij - r[i])
+                        if new_rj < r[j] - tol:
+                            r[j] = new_rj
+                            changed = True
+        np.minimum(r, b, out=r)
+        if not changed:
+            break
+    return np.clip(r, 0.0, None)
 # EVOLVE-BLOCK-END
 
 
@@ -284,4 +252,4 @@ if __name__ == "__main__":
     # AlphaEvolve improved this to 2.635
 
     # Uncomment to visualize:
-    # visualize(centers, radii)
+    visualize(centers, radii)
