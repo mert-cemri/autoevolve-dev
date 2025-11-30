@@ -175,6 +175,8 @@ From the Evaluator Code section, determine:
 - How does the evaluator process instances/data?
   * Sequentially (one after another, comparing with previous instances)?
   * Globally (all instances together, independent processing)?
+- **CRITICAL:** What data does your program receive vs what the evaluator uses for scoring? Check function calls carefully - does the evaluator use different data than what your program received (e.g., `workloads[i+1]` when program received `workloads[i]`, or `test_data` when program received `train_data`)? For load balancing/allocation problems, allocation-focused techniques (numpy.percentile, numpy.argpartition, scipy.optimize.linprog, scipy.optimize.linear_sum_assignment) often work better than forecasting approaches.
+- **CRITICAL:** How are metrics computed across components? Look for loops, aggregations, and how multiple components (layers, instances, dimensions) are combined in the final score. Are metrics computed independently per component then aggregated, or jointly across all components? This determines whether to optimize components independently or together.
 - Do instances depend on previous instances (sequential dependencies)?
 - What are the decision variables (what you're optimizing from Step 0)?
   * Are they DISCRETE (assignments, selections, discrete choices, integers)?
