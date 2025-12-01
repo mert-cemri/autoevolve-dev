@@ -6,7 +6,6 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-# removed unused imports
 
 
 def adaptive_filter(x, window_size=20):
@@ -39,48 +38,95 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Causal, low-latency filter: recency-weighted mean with adaptive gain and
-    hysteresis to minimize spurious reversals while preserving real trends.
+    Enhanced adaptive, predictive, and robust causal filter.
+
+    Uses a sliding window to estimate robust local scale (MAD), then applies a
+    momentum-aided one-step predictor with adaptive gain. This reduces lag,
+    suppresses noise-induced reversals, and preserves genuine trends.
+
+    Improvements:
+    - Robust winsorization of the newest sample and window to suppress spikes.
+    - Adaptive momentum based on slope consistency and SNR to cut lag without overshoot.
+    - Innovation deadzone and consistency-aware gain damping to reduce false reversals.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
-    n = len(x) - window_size + 1
-    y = np.zeros(n)
+    output_length = len(x) - window_size + 1
+    y = np.zeros(output_length, dtype=float)
 
-    # Exponential recency weights (favor latest samples)
-    w = np.exp(np.linspace(-2.0, 0.0, window_size))
-    w = w / w.sum()
-    eps = 1e-8
+    # Parameters for adaptive gain and reversal control
+    eps = 1e-9
+    alpha_min, alpha_max = 0.05, 0.70   # allow higher responsiveness when evidence is strong
+    k = 0.25                             # sensitivity of gain to normalized innovation
+    base_momentum = 0.60                 # baseline momentum
+    gamma = 1.2                          # stronger reversal guard (in robust-sigma)
 
-    # Seed with first window estimate
-    prev_y = float(np.dot(w, x[:window_size]))
-    prev_slope = 0.0
-    y[0] = prev_y
+    y_prev, y_prev2 = None, None
 
-    for i in range(1, n):
-        win = x[i : i + window_size]
-        m = float(np.dot(w, win))
+    # Initialization: causal end-weighted average for the first point
+    init_w = np.linspace(1.0, 2.0, window_size)
+    init_w /= init_w.sum()
 
-        # Robust local noise scale via MAD
-        r = win - m
-        med = np.median(r)
-        s = 1.4826 * np.median(np.abs(r - med)) + eps
+    for i in range(output_length):
+        w = x[i : i + window_size]
+        last = w[-1]
 
-        # Adaptive responsiveness: larger movement vs noise -> higher gain
-        delta = m - prev_y
-        alpha = 0.2 + 0.8 * np.tanh(abs(delta) / (3.0 * s))
-        yi = prev_y + alpha * delta
+        # Robust local scale using MAD (resistant to transients)
+        med = np.median(w)
+        mad = np.median(np.abs(w - med))
+        scale = 1.4826 * mad + eps  # approx robust sigma
 
-        # False reversal penalty (hysteresis on small sign flips)
-        slope = yi - prev_y
-        if np.sign(slope) != np.sign(prev_slope) and abs(slope) < 1.5 * s:
-            yi = prev_y + 0.3 * (yi - prev_y)
-            slope = yi - prev_y
+        # Winsorize newest sample and window to limit impact of spikes
+        cap = 3.0 * scale
+        last_c = float(np.clip(last, med - cap, med + cap))
+        w_clip = np.clip(w, med - cap, med + cap)
 
-        y[i] = yi
-        prev_y = yi
-        prev_slope = slope
+        if y_prev is None:
+            # Robust, end-weighted init to reduce startup overshoot
+            y_curr = float(np.dot(w_clip, init_w))
+        else:
+            # Predictive step: continue recent velocity with adaptive momentum
+            vel = 0.0 if y_prev2 is None else (y_prev - y_prev2)
+
+            # Robust slope estimate from recent clipped diffs
+            m = 5 if window_size >= 6 else max(1, window_size - 1)
+            diffs = np.diff(w_clip[-(m + 1):]) if m > 0 else np.array([])
+            slope_win = 0.0 if diffs.size == 0 else float(np.median(diffs))
+
+            # Consistency and SNR for adaptive momentum
+            consistent = (vel == 0.0) or (np.sign(vel) == np.sign(slope_win))
+            snr = float(np.clip(abs(slope_win) / scale, 0.0, 2.0))
+
+            if consistent:
+                momentum_eff = min(0.90, base_momentum + 0.20 * (snr / 2.0))
+            else:
+                momentum_eff = max(0.35, base_momentum - 0.25 * (snr / 2.0))
+
+            y_pred = y_prev + momentum_eff * vel
+
+            # Innovation with deadzone to suppress jitter
+            innov = float(last_c - y_pred)
+            if abs(innov) < 0.15 * scale:
+                innov = 0.0
+
+            # Adaptive gain: larger when innovation dominates local noise
+            r = abs(innov) / scale
+            alpha = np.clip(alpha_min + k * r, alpha_min, alpha_max)
+
+            # Consistency-aware gain damping to avoid false reversals
+            if not consistent:
+                alpha *= 0.6
+
+            # Reversal guard: damp updates that would flip trend on small evidence
+            if y_prev2 is not None:
+                if vel != 0.0 and np.sign(vel) * np.sign(innov) < 0 and abs(innov) < gamma * scale:
+                    alpha *= 0.2
+
+            y_curr = y_pred + alpha * innov
+
+        y[i] = y_curr
+        y_prev2, y_prev = y_prev, y_curr
 
     return y
 

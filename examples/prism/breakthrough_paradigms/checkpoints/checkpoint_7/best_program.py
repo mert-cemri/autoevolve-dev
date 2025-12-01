@@ -5,64 +5,50 @@ GPU_MEM_SIZE = 80 # GB
 def compute_model_placement(gpu_num, models):
     """
     Compute a model placement that minimizes the maximum KVPR across all GPUs.
+
+    Args:
+        gpu_num: Number of GPUs
+        models: List of models to place
+
+    Returns:
+        A placement of models to GPUs
     """
+    EPS = 1e-9
 
-    # Sort by worst-case impact if placed alone: (r/slo) / (GPU_MEM - size)
-    # Higher impact first to make globally careful decisions early.
-    sorted_models = sorted(
-        models,
-        key=lambda m: (m.req_rate / m.slo) / max(GPU_MEM_SIZE - m.model_size, 1e-9),
-        reverse=True,
-    )
+    # Sort models by intrinsic KVPR impact on an empty GPU: (r/s) / (GPU_MEM_SIZE - size)
+    def impact(m):
+        return (m.req_rate / m.slo) / max(GPU_MEM_SIZE - m.model_size, EPS)
+    sorted_models = sorted(models, key=impact, reverse=True)
 
-    # Per-GPU states
-    placement = {i: [] for i in range(gpu_num)}
-    rem_mem = [GPU_MEM_SIZE] * gpu_num
-    weighted = [0.0] * gpu_num
-    current_kvpr = [0.0] * gpu_num  # weighted[i] / rem_mem[i] (inf if rem_mem == 0)
+    # Initialize per-GPU states
+    placement = {gpu_id: [] for gpu_id in range(gpu_num)}
+    remaining_mem = [GPU_MEM_SIZE for _ in range(gpu_num)]
+    weighted_rate = [0.0 for _ in range(gpu_num)]
 
+    # Assign each model to the GPU that minimizes resulting KVPR after placement
     for model in sorted_models:
-        s = model.model_size
-        w = model.req_rate / model.slo
-
         best_idx = None
-        best_max = float('inf')
-        best_new_kv = float('inf')
-        best_new_rem = -1
+        best_score = float('inf')
+        contrib = model.req_rate / model.slo
 
-        for i in range(gpu_num):
-            if s <= rem_mem[i]:
-                new_rem = rem_mem[i] - s
-                new_kv = (weighted[i] + w) / new_rem if new_rem > 0 else float('inf')
-
-                # Compute max KVPR across GPUs if we assign to GPU i
-                temp_max = new_kv
-                for j in range(gpu_num):
-                    if j == i:
-                        continue
-                    if current_kvpr[j] > temp_max:
-                        temp_max = current_kvpr[j]
-
-                # Choose the assignment that minimizes the resulting global max KVPR.
-                # Tie-break: smaller new_kv on the chosen GPU, then larger remaining mem.
-                if (temp_max < best_max or
-                    (temp_max == best_max and (new_kv < best_new_kv or
-                                               (new_kv == best_new_kv and new_rem > best_new_rem)))):
-                    best_max = temp_max
-                    best_idx = i
-                    best_new_kv = new_kv
-                    best_new_rem = new_rem
+        for gpu_id in range(gpu_num):
+            if model.model_size <= remaining_mem[gpu_id]:
+                new_wr = weighted_rate[gpu_id] + contrib
+                new_mem = max(remaining_mem[gpu_id] - model.model_size, EPS)
+                score = new_wr / new_mem
+                if score < best_score:
+                    best_score = score
+                    best_idx = gpu_id
 
         if best_idx is None:
             raise ValueError(
                 f"Unable to place model of size {model.model_size} GB on any GPU. "
-                f"Remaining per-GPU memory: {rem_mem}"
+                f"Remaining per-GPU memory: {remaining_mem}"
             )
 
         placement[best_idx].append(model)
-        rem_mem[best_idx] -= s
-        weighted[best_idx] += w
-        current_kvpr[best_idx] = (weighted[best_idx] / rem_mem[best_idx]) if rem_mem[best_idx] > 0 else float('inf')
+        weighted_rate[best_idx] += contrib
+        remaining_mem[best_idx] -= model.model_size
 
     return placement
 

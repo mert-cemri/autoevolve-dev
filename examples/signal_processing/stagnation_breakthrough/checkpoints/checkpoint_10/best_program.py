@@ -8,7 +8,6 @@ time series data while minimizing noise and preserving signal dynamics.
 import numpy as np
 
 
-
 def adaptive_filter(x, window_size=20):
     """
     Adaptive signal processing algorithm using sliding window approach.
@@ -39,73 +38,63 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Causal adaptive trend-preserving filter.
-    Combines right-edge linear regression prediction with adaptive EMA and
-    a small hysteresis to curb noise-induced reversals.
+    Enhanced adaptive, predictive, and robust causal filter.
+
+    Uses a sliding window to estimate robust local scale (MAD), then applies a
+    momentum-aided one-step predictor with adaptive gain. This reduces lag,
+    suppresses noise-induced reversals, and preserves genuine trends.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
-    W = window_size
-    n_out = len(x) - W + 1
-    y = np.zeros(n_out)
+    output_length = len(x) - window_size + 1
+    y = np.zeros(output_length, dtype=float)
 
-    # Precompute time indexes and LS constants for speed
-    t = np.arange(W, dtype=float)
-    S0 = float(W)
-    S1 = float(np.sum(t))
-    S2 = float(np.sum(t * t))
-    denom = S0 * S2 - S1 * S1 + 1e-12  # avoid divide-by-zero
+    # Parameters for adaptive gain and reversal control
+    eps = 1e-9
+    alpha_min, alpha_max = 0.05, 0.60   # base smoothing range
+    k = 0.25                             # sensitivity of gain to normalized innovation
+    momentum = 0.70                      # velocity continuation to reduce lag
+    gamma = 1.0                          # reversal guard threshold (in robust-sigma)
 
-    # Exponential weights for EMA fallback (more emphasis on recent samples)
-    w = np.exp(np.linspace(-3.0, 0.0, W))
-    w /= np.sum(w)
+    y_prev, y_prev2 = None, None
 
-    # Parameters controlling adaptivity and reversal damping
-    tau = 0.75   # noise threshold multiplier for reversal detection
-    beta = 0.6   # how much of previous slope to keep on weak reversals
-    eps = 1e-12
+    # Initialization: causal end-weighted average for the first point
+    init_w = np.linspace(1.0, 2.0, window_size)
+    init_w /= init_w.sum()
 
-    prev_slope = 0.0
-    for i in range(n_out):
-        win = x[i : i + W].astype(float)
+    for i in range(output_length):
+        w = x[i : i + window_size]
+        last = w[-1]
 
-        # Right-edge linear regression (order-1 Savitzky-Golay, causal)
-        Sy = float(np.sum(win))
-        Sxy = float(np.sum(t * win))
-        a = (S0 * Sxy - S1 * Sy) / denom   # slope
-        b = (Sy - a * S1) / S0             # intercept
-        y_pred = a * (W - 1) + b           # prediction at right edge
+        # Robust local scale using MAD (resistant to transients)
+        med = np.median(w)
+        mad = np.median(np.abs(w - med))
+        scale = 1.4826 * mad + eps  # approx robust sigma
 
-        # Model fit quality to set mix factor
-        fit = a * t + b
-        res = win - fit
-        noise_var = float(np.var(res))
-        total_var = float(np.var(win)) + eps
-        expl = 1.0 - min(1.0, noise_var / total_var)  # 0..1 how linear the window is
-
-        # EMA fallback (robust to nonlinearity and noise bursts)
-        ema = float(np.sum(win * w))
-
-        # Adaptive blend: if trend is clear, favor regression; else favor EMA
-        alpha = 0.25 + 0.75 * expl  # keep some EMA always for robustness
-        y_tent = alpha * y_pred + (1.0 - alpha) * ema
-
-        # Hysteresis to prevent spurious reversals
-        if i > 0:
-            slope = y_tent - y[i - 1]
-            # detect weak sign flip relative to window variation
-            if prev_slope * slope < 0.0:
-                thr = tau * float(np.std(win) + eps)
-                if abs(slope) < thr:
-                    # damp the reversal: project partially along previous slope
-                    slope = beta * prev_slope
-                    y_tent = y[i - 1] + slope
-            prev_slope = slope
+        if y_prev is None:
+            y_curr = float(np.dot(w, init_w))
         else:
-            prev_slope = 0.0
+            # Predictive step: continue recent velocity to offset lag
+            vel = 0.0 if y_prev2 is None else (y_prev - y_prev2)
+            y_pred = y_prev + momentum * vel
 
-        y[i] = y_tent
+            # Innovation
+            innov = float(last - y_pred)
+
+            # Adaptive gain: larger when innovation dominates local noise
+            r = abs(innov) / scale
+            alpha = np.clip(alpha_min + k * r, alpha_min, alpha_max)
+
+            # Reversal guard: damp updates that would flip trend on small evidence
+            if y_prev2 is not None:
+                if vel != 0.0 and np.sign(vel) * np.sign(innov) < 0 and abs(innov) < gamma * scale:
+                    alpha *= 0.25
+
+            y_curr = y_pred + alpha * innov
+
+        y[i] = y_curr
+        y_prev2, y_prev = y_prev, y_curr
 
     return y
 

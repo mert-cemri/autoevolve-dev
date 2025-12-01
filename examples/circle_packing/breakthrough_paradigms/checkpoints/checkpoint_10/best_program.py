@@ -1,115 +1,22 @@
 # EVOLVE-BLOCK-START
-"""Constructor-based circle packing for n=26 circles"""
+"""Explicit 26-circle constructor: 5x5 grid of r=0.1 plus one optimal small circle in a grid void."""
 import numpy as np
 
-
 def construct_packing():
-    """
-    Construct a specific arrangement of 26 circles in a unit square
-    that attempts to maximize the sum of their radii.
+    # Base grid: 25 circles of radius 0.1 on a 5x5 lattice, tangent to each other and the square.
+    r = 0.1
+    xs = 0.1 + 0.2 * np.arange(5)
+    X, Y = np.meshgrid(xs, xs)
+    grid_centers = np.stack([X.ravel(), Y.ravel()], axis=1)
 
-    Returns:
-        Tuple of (centers, radii, sum_of_radii)
-        centers: np.array of shape (26, 2) with (x, y) coordinates
-        radii: np.array of shape (26) with radius of each circle
-        sum_of_radii: Sum of all radii
-    """
-    n = 26
-    centers = np.zeros((n, 2))
+    # One additional circle centered at a void between four grid circles.
+    # Its maximal radius is (sqrt(2)-1)*r; subtract a tiny epsilon for robust non-overlap.
+    void_center = np.array([[0.6, 0.6]])
+    small_r = (np.sqrt(2) - 1) * r - 1e-6
 
-    # Deterministic constructor: 5x5 rectilinear grid plus one extra at a cell center.
-    # Grid chosen to approximate near-hex spacing while keeping good border clearance.
-    m = 0.10  # margin from square borders
-    nx = ny = 5
-    dx = (1 - 2 * m) / (nx - 1)
-    dy = (1 - 2 * m) / (ny - 1)
-    xs = m + np.arange(nx) * dx
-    ys = m + np.arange(ny) * dy
-
-    k = 0
-    for y in ys:
-        for x in xs:
-            centers[k] = [x, y]
-            k += 1
-
-    # Extra circle located at the center of the lower-left grid cell.
-    centers[k] = [xs[0] + dx / 2.0, ys[0] + dy / 2.0]
-
-    radii = compute_max_radii(centers)
-    sum_radii = float(np.sum(radii))
-    return centers, radii, sum_radii
-
-
-def compute_max_radii(centers, tol=1e-12, max_iter=1000):
-    """
-    Compute the maximum possible radii for each circle position
-    such that they don't overlap and stay within the unit square.
-
-    This solves the LP:
-        maximize sum r_i
-        subject to 0 <= r_i <= b_i (border)
-                   r_i + r_j <= d_ij (non-overlap)
-    by monotone constraint propagation to the greatest fixed point.
-
-    Args:
-        centers: np.array of shape (n, 2) with (x, y) coordinates
-
-    Returns:
-        np.array of shape (n) with radius of each circle
-    """
-    n = centers.shape[0]
-    # Border limits
-    b = np.minimum.reduce([centers[:, 0], centers[:, 1], 1 - centers[:, 0], 1 - centers[:, 1]])
-    b = np.maximum(b, 0.0)
-    r = b.copy()
-
-    # Precompute pairwise distances
-    d = np.linalg.norm(centers[:, None, :] - centers[None, :, :], axis=2)
-
-    for _ in range(max_iter):
-        changed = False
-
-        # Enforce pairwise constraints r_i + r_j <= d_ij
-        for i in range(n):
-            for j in range(i + 1, n):
-                dij = d[i, j]
-                if dij <= 0:
-                    # Coincident centers – force one to zero radius
-                    if r[i] > r[j]:
-                        if r[i] > tol:
-                            r[i] = 0.0
-                            changed = True
-                    else:
-                        if r[j] > tol:
-                            r[j] = 0.0
-                            changed = True
-                    continue
-
-                excess = r[i] + r[j] - dij
-                if excess > tol:
-                    # Reduce the larger radius minimally to satisfy the constraint
-                    if r[i] >= r[j]:
-                        new_ri = max(0.0, dij - r[j])
-                        if new_ri < r[i] - tol:
-                            r[i] = new_ri
-                            changed = True
-                    else:
-                        new_rj = max(0.0, dij - r[i])
-                        if new_rj < r[j] - tol:
-                            r[j] = new_rj
-                            changed = True
-
-        # Enforce border constraints r_i <= b_i
-        np.minimum(r, b, out=r)
-
-        if not changed:
-            break
-
-    # Final clamp to avoid tiny negatives
-    r = np.clip(r, 0.0, None)
-    return r
-
-
+    centers = np.vstack([grid_centers, void_center])
+    radii = np.concatenate([np.full(25, r), [small_r]])
+    return centers, radii, radii.sum()
 # EVOLVE-BLOCK-END
 
 

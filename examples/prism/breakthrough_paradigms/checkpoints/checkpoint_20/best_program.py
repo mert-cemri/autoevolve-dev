@@ -3,73 +3,93 @@ GPU_MEM_SIZE = 80 # GB
 # EVOLVE-BLOCK-START
 
 def compute_model_placement(gpu_num, models):
-    # Minimize max KVPR via binary search on target T using a feasibility check:
-    # Feasible if we can pack items with size c_j = w_j + T*s_j into gpu bins with
-    # capacity T*GPU_MEM_SIZE, while also respecting memory s_j <= remaining_mem.
+    """
+    Minimize the maximum KVPR via binary-search on t with First-Fit-Decreasing (FFD)
+    using the transformed capacity formulation:
+      Find smallest t such that for each GPU g, sum(w_i) <= t * (M - sum(s_i)),
+      where w_i = req_rate/slo and s_i = model_size on that GPU.
+    For a fixed t, define cost_i = w_i + t*s_i and per-GPU capacity cap = t*M,
+    with an additional memory constraint sum(s_i) <= M. Feasibility is checked
+    by FFD on items sorted by cost_i descending.
+    """
+    import numpy as np
+
+    M = float(GPU_MEM_SIZE)
+    n = len(models)
     if gpu_num <= 0:
         return {}
-    total_size = sum(m.model_size for m in models)
-    if total_size > gpu_num * GPU_MEM_SIZE:
-        raise ValueError("Total model size exceeds aggregate GPU memory")
-    for m in models:
-        if m.model_size > GPU_MEM_SIZE:
-            raise ValueError("Model size exceeds single GPU memory")
 
-    def try_place(T):
-        R = [GPU_MEM_SIZE] * gpu_num               # remaining memory
-        S = [T * GPU_MEM_SIZE] * gpu_num           # KVPR slack = T*R - W
-        P = {i: [] for i in range(gpu_num)}
-        items = sorted(models, key=lambda m: (m.req_rate / m.slo) + T * m.model_size, reverse=True)
-        for m in items:
-            s = m.model_size
-            w = m.req_rate / m.slo
-            c = w + T * s
-            best = None
-            best_res = float('inf')
-            for i in range(gpu_num):
-                if s <= R[i] and c <= S[i] + 1e-12:
-                    res = S[i] - c  # best-fit to tighten slack
-                    if res < best_res:
-                        best_res = res
-                        best = i
-            if best is None:
-                return None
-            P[best].append(m)
-            R[best] -= s
-            S[best] -= c
-        return P
+    # Extract weights (w) and sizes (s)
+    w = np.array([m.req_rate / m.slo for m in models], dtype=float)
+    s = np.array([m.model_size for m in models], dtype=float)
 
-    hi = 1.0
-    ans = try_place(hi)
-    tries = 0
-    while ans is None and hi < 1e12:
-        hi *= 2.0
-        ans = try_place(hi)
-        tries += 1
-        if tries > 60:
-            break
-    if ans is None:
-        # Fallback: memory-only best-fit to guarantee feasibility when possible
-        R = [GPU_MEM_SIZE] * gpu_num
-        P = {i: [] for i in range(gpu_num)}
-        for m in sorted(models, key=lambda x: x.model_size, reverse=True):
-            idx = max((i for i in range(gpu_num) if m.model_size <= R[i]), key=lambda i: R[i], default=None)
-            if idx is None:
-                raise ValueError("Unable to place model by memory")
-            P[idx].append(m)
-            R[idx] -= m.model_size
-        return P
+    # Basic memory feasibility checks
+    if np.any(s > M) or float(s.sum()) > gpu_num * M:
+        raise ValueError("Unable to place models within memory constraints.")
 
-    lo = 0.0
-    for _ in range(25):
-        mid = (lo + hi) / 2.0
-        cand = try_place(mid)
-        if cand is not None:
-            hi = mid
-            ans = cand
+    # FFD feasibility check for a given t. Optionally returns bins (indices per GPU).
+    def ffd_bins(t, need_bins=False):
+        cap_cost = t * M
+        rem_cost = np.full(gpu_num, cap_cost, dtype=float)
+        rem_mem = np.full(gpu_num, M, dtype=float)
+        cost = w + t * s
+        order = np.argsort(-cost)  # descending by (w + t*s)
+        bins = [[] for _ in range(gpu_num)] if need_bins else None
+
+        for idx in order:
+            placed = False
+            # First-Fit pass
+            for g in range(gpu_num):
+                if s[idx] <= rem_mem[g] and cost[idx] <= rem_cost[g]:
+                    rem_mem[g] -= s[idx]
+                    rem_cost[g] -= cost[idx]
+                    if need_bins:
+                        bins[g].append(int(idx))
+                    placed = True
+                    break
+            # Fallback: try GPUs ordered by largest remaining memory
+            if not placed:
+                g_order = np.argsort(-rem_mem)
+                for g in g_order:
+                    if s[idx] <= rem_mem[g] and cost[idx] <= rem_cost[g]:
+                        rem_mem[g] -= s[idx]
+                        rem_cost[g] -= cost[idx]
+                        if need_bins:
+                            bins[g].append(int(idx))
+                        placed = True
+                        break
+                if not placed:
+                    return False, None
+        return True, bins
+
+    # Exponential search to find a feasible high bound for t
+    low, high = 0.0, 1.0
+    feasible, _ = ffd_bins(high, need_bins=False)
+    steps = 0
+    while not feasible and steps < 50 and high < 1e12:
+        high *= 2.0
+        feasible, _ = ffd_bins(high, need_bins=False)
+        steps += 1
+    if not feasible:
+        # If still infeasible at huge t, memory constraints likely block placement
+        raise ValueError("Unable to place models within memory constraints.")
+
+    # Binary search for smallest feasible t
+    for _ in range(30):
+        mid = (low + high) / 2.0
+        ok, _ = ffd_bins(mid, need_bins=False)
+        if ok:
+            high = mid
         else:
-            lo = mid
-    return ans
+            low = mid
+
+    # Construct final placement with t = high
+    _, bins = ffd_bins(high, need_bins=True)
+    placement = {g: [] for g in range(gpu_num)}
+    for g in range(gpu_num):
+        for idx in bins[g]:
+            placement[g].append(models[idx])
+    return placement
 
 # EVOLVE-BLOCK-END
 
