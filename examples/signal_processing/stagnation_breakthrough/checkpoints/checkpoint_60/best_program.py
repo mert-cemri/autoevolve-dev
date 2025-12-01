@@ -6,7 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-# Removed unused imports to reduce overhead
+from scipy.signal import medfilt
 
 
 def adaptive_filter(x, window_size=20):
@@ -39,59 +39,100 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Causal local linear regression with adaptive smoothing and slope hysteresis.
-
-    - Minimizes lag by predicting the window endpoint via linear fit.
-    - Reduces false reversals by adding hysteresis on slope sign changes.
-    - Adapts smoothing based on residual (noise) level in the window.
+    Causal robust two-state Kalman filter (level + slope) with adaptive process
+    noise from local variance and measurement gating against outliers.
+    Returns output aligned to len(x) - window_size + 1 by starting after warm-up.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
-    W = window_size
-    n_out = len(x) - W + 1
-    y = np.zeros(n_out)
+    x = np.asarray(x, dtype=float)
+    N = len(x)
+    W = int(window_size)
 
-    idx = np.arange(W, dtype=float)
-    Sx = idx.sum()
-    Sxx = (idx * idx).sum()
-    denom = W * Sxx - Sx * Sx
+    # 1) Light median prefilter to suppress impulsive spikes
+    med_k = 3 if N >= 3 else 1
+    x_med = medfilt(x, kernel_size=med_k)
 
-    prev_slope = 0.0
-    confirm = 0
+    # 2) Rolling variance via cumulative sums (trailing window)
+    def rolling_var(sig, W):
+        c1 = np.cumsum(sig, dtype=float)
+        c2 = np.cumsum(sig * sig, dtype=float)
+        sumW = c1[W - 1:] - np.concatenate(([0.0], c1[:-W]))
+        sumW2 = c2[W - 1:] - np.concatenate(([0.0], c2[:-W]))
+        meanW = sumW / W
+        varW = np.maximum(sumW2 / W - meanW * meanW, 1e-12)
+        out = np.empty(N, dtype=float)
+        out[: W - 1] = varW[0]
+        out[W - 1 :] = varW
+        return out
 
-    for i in range(n_out):
-        w = x[i : i + W]
-        Sy = w.sum()
-        Sxy = float(np.dot(idx, w))
-        b = (W * Sxy - Sx * Sy) / denom  # slope
-        a = (Sy - b * Sx) / W            # intercept
+    local_var = rolling_var(x_med, W)
+    global_var = float(np.var(x_med) + 1e-12)
 
-        # Endpoint estimate (minimal phase delay)
-        y_est = a + b * (W - 1)
+    # Estimate measurement noise variance from residual between raw and median-filtered
+    residual = x - x_med
+    noise_var_local = rolling_var(residual, W)
+    R_series = np.maximum(noise_var_local, 1e-6)
 
-        # Residual-based adaptivity (more smoothing when residual/noise is high)
-        res = w - (a + b * idx)
-        noise_ratio = np.var(res) / (np.var(w) + 1e-12)
-        alpha = np.clip(0.9 - 0.6 * noise_ratio, 0.2, 0.9)
+    # 3) Two-state (level, trend) Kalman filter
+    F = np.array([[1.0, 1.0],
+                  [0.0, 1.0]], dtype=float)
+    H = np.array([[1.0, 0.0]], dtype=float)  # 1x2
+    I2 = np.eye(2, dtype=float)
 
-        # Hysteresis to avoid noise-induced slope sign flips
-        if np.sign(b) != np.sign(prev_slope) and abs(b) < 1.5 * abs(prev_slope):
-            confirm += 1
+    # Initialization from first window mean; conservative covariance
+    s = np.array([[float(np.mean(x[:W]))],
+                  [0.0]], dtype=float)        # state column vector (2x1)
+    P = np.diag([1e2, 1e1]).astype(float)
+
+    # Adaptive process noise scaling
+    q_base = 1e-3
+    gate_k = 3.5
+
+    out_len = N - W + 1
+    y = np.zeros(out_len, dtype=float)
+
+    for t in range(N):
+        # Adapt Q to local variability
+        scale = max(local_var[t] / global_var, 1e-3)
+        q_level = q_base * scale
+        q_trend = q_level * 0.01
+        Q = np.diag([q_level, q_trend]).astype(float)
+
+        # Predict
+        s_pred = F @ s
+        P_pred = F @ P @ F.T + Q
+
+        # Measurement update with gating
+        z = np.array([[x[t]]], dtype=float)  # 1x1
+        R_t = float(R_series[t])
+        S = H @ P_pred @ H.T + np.array([[R_t]], dtype=float)  # 1x1
+        innov = z - (H @ s_pred)  # 1x1
+
+        # Robust gating to reject outliers that would cause false reversals
+        S_scalar = float(S[0, 0])
+        if S_scalar <= 1e-12:
+            S_scalar = 1e-12
+            S[0, 0] = S_scalar
+        if abs(float(innov)) > gate_k * np.sqrt(S_scalar):
+            # Skip update on outlier: keep predicted state
+            s = s_pred
+            P = P_pred
         else:
-            confirm = 0
-        if np.sign(b) != np.sign(prev_slope) and confirm < 2:
-            b *= 0.3  # damp transient reversals
-        else:
-            prev_slope = b
+            # Kalman gain using numpy.linalg.inv as required
+            S_inv = np.linalg.inv(S)
+            K = P_pred @ H.T @ S_inv  # 2x1
+            s = s_pred + K @ innov    # 2x1
+            P = (I2 - K @ H) @ P_pred
+            # Symmetrize and floor to maintain numeric stability
+            P = 0.5 * (P + P.T)
+            P[0, 0] = max(P[0, 0], 1e-12)
+            P[1, 1] = max(P[1, 1], 1e-12)
 
-        y_est = a + b * (W - 1)
-
-        # Smooth output adaptively to reduce spurious slope changes
-        if i > 0:
-            y[i] = (1 - alpha) * y[i - 1] + alpha * y_est
-        else:
-            y[i] = y_est
+        # Store level estimate after warm-up to match evaluator alignment
+        if t >= W - 1:
+            y[t - (W - 1)] = s[0, 0]
 
     return y
 

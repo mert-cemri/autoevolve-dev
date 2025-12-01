@@ -1,0 +1,17 @@
+{
+  "id": "fbc56fc1-b896-4383-b057-e5f08d447e90",
+  "generation": 4,
+  "iteration": 41,
+  "current_iteration": 50,
+  "metrics": {
+    "validity": 1.0,
+    "makespan": 250.0,
+    "schedule": 3.0,
+    "time_taken": 274.7711248397827,
+    "combined_score": 3984.06374501992,
+    "eval_time": 274.9651780128479
+  },
+  "language": "python",
+  "timestamp": 1764577635.791262,
+  "saved_at": 1764581114.016874
+}

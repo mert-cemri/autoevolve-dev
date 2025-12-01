@@ -6,7 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-from scipy.signal import medfilt, butter, lfilter
+from scipy.signal import medfilt
 
 
 def adaptive_filter(x, window_size=20):
@@ -39,67 +39,100 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Median prefilter + causal Butterworth low-pass + local linear endpoint correction.
-
-    Steps:
-    1) Small-kernel median filter to remove isolated spikes (preserves steps).
-    2) Low-order causal Butterworth IIR to suppress high-frequency noise.
-    3) Per-window linear regression to predict endpoint; blend with low-pass output
-       with a noise-adaptive beta to reduce lag without inducing false reversals.
-
-    Returns len(x) - window_size + 1 samples aligned to window endpoints (delay = W-1).
+    Causal robust two-state Kalman filter (level + slope) with adaptive process
+    noise from local variance and measurement gating against outliers.
+    Returns output aligned to len(x) - window_size + 1 by starting after warm-up.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
     x = np.asarray(x, dtype=float)
-    n = len(x)
-    W = window_size
-    n_out = n - W + 1
-    eps = 1e-12
+    N = len(x)
+    W = int(window_size)
 
-    # 1) Median pre-filter (odd, small kernel)
-    ks = 3 if W <= 25 else 5
-    x_med = medfilt(x, kernel_size=ks)
+    # 1) Light median prefilter to suppress impulsive spikes
+    med_k = 3 if N >= 3 else 1
+    x_med = medfilt(x, kernel_size=med_k)
 
-    # 2) Causal low-order Butterworth low-pass (normalized digital frequency)
-    # Adaptive cutoff based on short-time energy proxy (median abs diff vs. overall std)
-    mad_diff = np.median(np.abs(np.diff(x_med))) if n > 1 else 0.0
-    sigma = np.std(x_med) + eps
-    r = float(np.clip(mad_diff / (sigma + eps), 0.0, 1.0))
-    # Conservative range to preserve mid-frequency dynamics
-    Wn = 0.08 + 0.12 * r  # in (0, 1), normalized to Nyquist
-    b, a = butter(N=2, Wn=Wn, btype="low", analog=False)
-    y_lp_full = lfilter(b, a, x_med)  # causal
+    # 2) Rolling variance via cumulative sums (trailing window)
+    def rolling_var(sig, W):
+        c1 = np.cumsum(sig, dtype=float)
+        c2 = np.cumsum(sig * sig, dtype=float)
+        sumW = c1[W - 1:] - np.concatenate(([0.0], c1[:-W]))
+        sumW2 = c2[W - 1:] - np.concatenate(([0.0], c2[:-W]))
+        meanW = sumW / W
+        varW = np.maximum(sumW2 / W - meanW * meanW, 1e-12)
+        out = np.empty(N, dtype=float)
+        out[: W - 1] = varW[0]
+        out[W - 1 :] = varW
+        return out
 
-    # 3) Local linear regression per window and endpoint blending
-    y = np.zeros(n_out, dtype=float)
-    idx = np.arange(W, dtype=float)
-    Sx = idx.sum()
-    Sxx = float(np.dot(idx, idx))
-    denom = W * Sxx - Sx * Sx + eps
+    local_var = rolling_var(x_med, W)
+    global_var = float(np.var(x_med) + 1e-12)
 
-    for i in range(n_out):
-        w = x_med[i : i + W]
-        Sy = w.sum()
-        Sxy = float(np.dot(idx, w))
-        b_lin = (W * Sxy - Sx * Sy) / denom
-        a_lin = (Sy - b_lin * Sx) / W
-        y_pred = a_lin + b_lin * (W - 1)  # endpoint prediction (minimal delay)
+    # Estimate measurement noise variance from residual between raw and median-filtered
+    residual = x - x_med
+    noise_var_local = rolling_var(residual, W)
+    R_series = np.maximum(noise_var_local, 1e-6)
 
-        # Residual-based adaptivity for blending
-        res = w - (a_lin + b_lin * idx)
-        var_res = float(np.var(res))
-        var_sig = float(np.var(w)) + eps
-        # Increase beta when residual noise is large to favor trend extrapolation
-        k_beta = 0.8
-        beta = float(np.clip(k_beta * (var_res / var_sig), 0.0, 0.6))
+    # 3) Two-state (level, trend) Kalman filter
+    F = np.array([[1.0, 1.0],
+                  [0.0, 1.0]], dtype=float)
+    H = np.array([[1.0, 0.0]], dtype=float)  # 1x2
+    I2 = np.eye(2, dtype=float)
 
-        # Causal low-pass output aligned to window endpoint
-        y_lp = y_lp_full[i + W - 1]
+    # Initialization from first window mean; conservative covariance
+    s = np.array([[float(np.mean(x[:W]))],
+                  [0.0]], dtype=float)        # state column vector (2x1)
+    P = np.diag([1e2, 1e1]).astype(float)
 
-        # Combined output
-        y[i] = (1.0 - beta) * y_lp + beta * y_pred
+    # Adaptive process noise scaling
+    q_base = 1e-3
+    gate_k = 3.5
+
+    out_len = N - W + 1
+    y = np.zeros(out_len, dtype=float)
+
+    for t in range(N):
+        # Adapt Q to local variability
+        scale = max(local_var[t] / global_var, 1e-3)
+        q_level = q_base * scale
+        q_trend = q_level * 0.01
+        Q = np.diag([q_level, q_trend]).astype(float)
+
+        # Predict
+        s_pred = F @ s
+        P_pred = F @ P @ F.T + Q
+
+        # Measurement update with gating
+        z = np.array([[x[t]]], dtype=float)  # 1x1
+        R_t = float(R_series[t])
+        S = H @ P_pred @ H.T + np.array([[R_t]], dtype=float)  # 1x1
+        innov = z - (H @ s_pred)  # 1x1
+
+        # Robust gating to reject outliers that would cause false reversals
+        S_scalar = float(S[0, 0])
+        if S_scalar <= 1e-12:
+            S_scalar = 1e-12
+            S[0, 0] = S_scalar
+        if abs(float(innov)) > gate_k * np.sqrt(S_scalar):
+            # Skip update on outlier: keep predicted state
+            s = s_pred
+            P = P_pred
+        else:
+            # Kalman gain using numpy.linalg.inv as required
+            S_inv = np.linalg.inv(S)
+            K = P_pred @ H.T @ S_inv  # 2x1
+            s = s_pred + K @ innov    # 2x1
+            P = (I2 - K @ H) @ P_pred
+            # Symmetrize and floor to maintain numeric stability
+            P = 0.5 * (P + P.T)
+            P[0, 0] = max(P[0, 0], 1e-12)
+            P[1, 1] = max(P[1, 1], 1e-12)
+
+        # Store level estimate after warm-up to match evaluator alignment
+        if t >= W - 1:
+            y[t - (W - 1)] = s[0, 0]
 
     return y
 

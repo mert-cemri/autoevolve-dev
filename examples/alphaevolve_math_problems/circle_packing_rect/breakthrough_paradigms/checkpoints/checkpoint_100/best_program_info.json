@@ -1,0 +1,14 @@
+{
+  "id": "8e97b7dc-3443-4395-8af2-1b1d40a24dfb",
+  "generation": 6,
+  "iteration": 48,
+  "current_iteration": 100,
+  "metrics": {
+    "radii_sum": 2.350455090815547,
+    "combined_score": 0.9935003661569985,
+    "eval_time": 3.9162111282348633
+  },
+  "language": "python",
+  "timestamp": 1764576143.070504,
+  "saved_at": 1764589852.453629
+}

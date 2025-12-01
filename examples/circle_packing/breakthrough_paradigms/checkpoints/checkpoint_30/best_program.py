@@ -1,196 +1,158 @@
 # EVOLVE-BLOCK-START
+"""
+Joint SLSQP optimization for n=26 circles in the unit square maximizing sum of radii.
+Breakthrough idea implemented: scipy.optimize.minimize with nonlinear inequality constraints
+to jointly optimize centers and radii from a feasible constructor initialization.
+"""
 import numpy as np
+
+def _grid_25_plus_one_initial(eps=1e-3):
+    """Feasible initialization: 5x5 grid with r≈0.1 and one interstitial circle."""
+    r_big = 0.1 - eps
+    xs = r_big + 2.0 * r_big * np.arange(5, dtype=float)
+    centers = [[x, y] for y in xs for x in xs]  # 25
+    # Interstitial circle at the center of the middle cell
+    centers.append([4.0 * r_big, 4.0 * r_big])
+    centers = np.asarray(centers, dtype=float)
+
+    r_small = r_big * (np.sqrt(2.0) - 1.0) - 1e-4
+    radii = np.full(26, r_big, dtype=float)
+    radii[-1] = max(r_small, 1e-6)
+    return centers, radii
+
+
+def _unpack(z, n):
+    x = z[0:2*n:2]
+    y = z[1:2*n:2]
+    r = z[2*n:]
+    return x, y, r
+
+
+def _objective(z, n):
+    # Minimize negative sum of radii == maximize sum of radii
+    r = z[2*n:]
+    return -np.sum(r)
+
+
+def _objective_jac(z, n):
+    # Gradient: zeros for x,y; -1 for r entries
+    grad = np.zeros_like(z)
+    grad[2*n:] = -1.0
+    return grad
+
+
+def _ineq_bounds(z, n):
+    # For each i: x_i - r_i >= 0; 1 - (x_i + r_i) >= 0; y_i - r_i >= 0; 1 - (y_i + r_i) >= 0
+    x, y, r = _unpack(z, n)
+    return np.concatenate([
+        x - r,
+        1.0 - (x + r),
+        y - r,
+        1.0 - (y + r),
+    ])
+
+
+def _ineq_pairs(z, n):
+    # For each pair i<j: (x_i-x_j)^2 + (y_i-y_j)^2 - (r_i + r_j)^2 >= 0
+    x, y, r = _unpack(z, n)
+    dx = x[:, None] - x[None, :]
+    dy = y[:, None] - y[None, :]
+    d2 = dx*dx + dy*dy
+    sr = r[:, None] + r[None, :]
+    g = d2 - sr*sr
+    iu, ju = np.triu_indices(n, k=1)
+    return g[iu, ju]
+
+
+def _feasible(x, y, r, tol=-1e-10):
+    n = len(r)
+    # Bounds inside square by radius
+    if np.any(x - r < tol) or np.any(1.0 - (x + r) < tol) or np.any(y - r < tol) or np.any(1.0 - (y + r) < tol):
+        return False
+    # Pairwise
+    dx = x[:, None] - x[None, :]
+    dy = y[:, None] - y[None, :]
+    d2 = dx*dx + dy*dy
+    sr = r[:, None] + r[None, :]
+    np.fill_diagonal(d2, np.inf)
+    if np.any(d2 - sr*sr < tol):
+        return False
+    return True
+
+
+def _optimize_from_initial(centers0, radii0, maxiter=1200):
+    try:
+        from scipy.optimize import minimize
+    except Exception:
+        return None  # scipy not available
+
+    n = len(radii0)
+    z0 = np.empty(2*n + n, dtype=float)
+    z0[0:2*n:2] = centers0[:, 0]
+    z0[1:2*n:2] = centers0[:, 1]
+    z0[2*n:] = radii0
+
+    # Variable bounds: x,y in [0,1]; r in [0, 0.5]
+    bnds = [(0.0, 1.0)] * (2*n) + [(0.0, 0.5)] * n
+
+    cons = [
+        {'type': 'ineq', 'fun': lambda z: _ineq_bounds(z, n)},
+        {'type': 'ineq', 'fun': lambda z: _ineq_pairs(z, n)},
+    ]
+
+    res = minimize(
+        fun=lambda z: _objective(z, n),
+        x0=z0,
+        method='SLSQP',
+        jac=lambda z: _objective_jac(z, n),
+        bounds=bnds,
+        constraints=cons,
+        options={'ftol': 1e-9, 'maxiter': maxiter, 'disp': False}
+    )
+
+    if not res.success and res.status not in (0, 9):  # 9: iteration limit
+        # Even if not success, attempt to use the result if feasible
+        pass
+
+    z = np.asarray(res.x, dtype=float)
+    x, y, r = _unpack(z, n)
+
+    # Clip tiny negatives due to numerical noise
+    r = np.clip(r, 0.0, 0.5)
+    x = np.clip(x, 0.0, 1.0)
+    y = np.clip(y, 0.0, 1.0)
+
+    if not _feasible(x, y, r, tol=-1e-8):
+        return None
+
+    centers = np.stack([x, y], axis=1)
+    return centers, r
+
 
 def construct_packing():
     """
-    Jointly optimize centers and radii with SLSQP to maximize sum of radii
-    under non-overlap and unit-square containment constraints.
-    Seed: 5x5 grid (R=0.1) + one extra center in a grid hole.
+    Returns centers (n,2), radii (n,), sum_radii maximizing sum via SLSQP with
+    nonlinear constraints. Falls back to explicit constructor if optimizer unavailable
+    or yields infeasible result.
     """
-    n = 26
-    # Seed centers: 5x5 grid with spacing 0.2 and one extra at (0.6,0.6)
-    R = 0.10
-    xs = R + 2 * R * np.arange(5)
-    centers = np.array([[x, y] for y in xs for x in xs] + [[xs[2] + R, xs[2] + R]], dtype=float)
-    # Seed radii: conservative feasible initial guess
-    r0 = compute_max_radii(centers)
-    r0 *= 0.98  # slight slack to help SLSQP
+    # Feasible explicit initialization
+    centers0, radii0 = _grid_25_plus_one_initial(eps=1e-3)
 
-    # Try to optimize with SciPy SLSQP
-    try:
-        from scipy.optimize import minimize
+    # Try SLSQP joint optimization
+    opt = _optimize_from_initial(centers0, radii0, maxiter=1200)
 
-        # Variable vector z = [x_1, y_1, ..., x_n, y_n, r_1, ..., r_n]
-        def pack_z(c, r):
-            return np.concatenate([c.ravel(), r])
+    if opt is None:
+        # Fallback: deterministic explicit layout
+        centers, radii = centers0, radii0
+    else:
+        centers, radii = opt
+        # If optimization failed to improve sum, keep the better of the two
+        sum_opt = float(np.sum(radii))
+        sum_init = float(np.sum(radii0))
+        if sum_opt + 1e-12 < sum_init:
+            centers, radii = centers0, radii0
 
-        def unpack_z(z):
-            c = z[: 2 * n].reshape(n, 2)
-            r = z[2 * n :]
-            return c, r
-
-        # Objective: maximize sum(r_i) <=> minimize -sum(r_i)
-        def obj(z):
-            _, r = unpack_z(z)
-            return -float(np.sum(r))
-
-        # Analytic gradient of objective
-        def obj_jac(z):
-            g = np.zeros_like(z)
-            g[2 * n :] = -1.0
-            return g
-
-        # Constraint helpers
-        I, J = np.triu_indices(n, k=1)
-
-        def cons_border(z):
-            c, r = unpack_z(z)
-            x = c[:, 0]; y = c[:, 1]
-            # All must be >= 0: x - r, 1 - x - r, y - r, 1 - y - r
-            return np.concatenate([x - r, 1.0 - x - r, y - r, 1.0 - y - r])
-
-        def cons_pairs(z):
-            c, r = unpack_z(z)
-            dij = np.linalg.norm(c[I] - c[J], axis=1)
-            return dij - (r[I] + r[J])
-
-        # Bounds: x,y in [0,1], r in [0,1]
-        bounds = [(0.0, 1.0)] * (2 * n) + [(0.0, 1.0)] * n
-
-        # Constraints list: vectorized inequalities
-        constraints = [
-            {"type": "ineq", "fun": cons_border},
-            {"type": "ineq", "fun": cons_pairs},
-        ]
-
-        z0 = pack_z(centers, r0)
-        res = minimize(
-            obj,
-            z0,
-            method="SLSQP",
-            jac=obj_jac,
-            bounds=bounds,
-            constraints=constraints,
-            options={"maxiter": 2000, "ftol": 1e-12, "disp": False},
-        )
-
-        if res.success and np.isfinite(res.fun):
-            c_opt, r_opt = unpack_z(res.x)
-        else:
-            # Fall back to initial seed if optimizer fails
-            c_opt, r_opt = centers.copy(), r0.copy()
-    except Exception:
-        # SciPy not available: keep seed (ensures functionality)
-        c_opt, r_opt = centers.copy(), r0.copy()
-
-    # Final feasibility projection to handle tiny violations
-    r_opt = project_feasible(c_opt, r_opt)
-
-    # If projection yielded worse sum or NaNs (shouldn't), fallback to safe seed
-    if not np.all(np.isfinite(r_opt)) or np.sum(r_opt) < np.sum(r0) * 0.99:
-        c_opt, r_opt = centers, r0
-
-    return c_opt, r_opt, float(np.sum(r_opt))
-
-
-def project_feasible(centers, radii, tol=1e-12, max_sweeps=2000):
-    """
-    Project radii to satisfy:
-      - 0 <= r_i <= border cap
-      - r_i + r_j <= ||c_i - c_j|| for all i < j
-    Centers remain fixed.
-    """
-    c = centers
-    r = np.asarray(radii, dtype=float).copy()
-    n = len(r)
-    # Border caps
-    b = np.minimum.reduce([c[:, 0], c[:, 1], 1.0 - c[:, 0], 1.0 - c[:, 1]])
-    b = np.maximum(b, 0.0)
-    r = np.clip(r, 0.0, b)
-
-    I, J = np.triu_indices(n, k=1)
-    d = np.linalg.norm(c[I] - c[J], axis=1)
-
-    for _ in range(max_sweeps):
-        max_viol = 0.0
-        # Pairwise tightening
-        for k in range(len(I)):
-            i = I[k]; j = J[k]
-            s = r[i] + r[j] - d[k]
-            if s > 0.0:
-                max_viol = max(max_viol, s)
-                # Reduce both radii as evenly as possible without going negative
-                delta = 0.5 * s
-                di = min(delta, r[i])
-                dj = min(delta, r[j])
-                need = s - (di + dj)
-                if need > 0.0:
-                    # take remaining from the one with more room
-                    if r[i] - di >= r[j] - dj:
-                        take = min(need, r[i] - di)
-                        di += take
-                        need -= take
-                    if need > 0.0:
-                        dj += min(need, r[j] - dj)
-                r[i] -= di
-                r[j] -= dj
-        # Enforce border and non-negativity
-        r = np.clip(r, 0.0, b)
-        if max_viol <= tol:
-            break
-    return r
-
-
-def compute_max_radii(centers, max_iter=2000, tol=1e-12):
-    """
-    Conservative feasibility projector for fixed centers:
-    r_i <= border cap and r_i + r_j <= d_ij
-    """
-    n = centers.shape[0]
-    x = centers[:, 0]; y = centers[:, 1]
-    border = np.minimum.reduce([x, y, 1 - x, 1 - y])
-
-    # Precompute distances
-    D = np.sqrt(((centers[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2))
-    np.fill_diagonal(D, np.inf)
-
-    # Start from half of nearest distance (safe-ish), clipped by borders
-    r = 0.5 * np.min(D, axis=1)
-    r = np.minimum(r, border)
-    r = np.maximum(r, 0.0)
-
-    for _ in range(max_iter):
-        changed = False
-        # Enforce borders
-        new_r = np.minimum(r, border)
-        if np.any(new_r + tol < r):
-            r = new_r
-            changed = True
-        # Enforce pairwise constraints
-        for i in range(n):
-            for j in range(i + 1, n):
-                s = r[i] + r[j]
-                dij = D[i, j]
-                if s > dij + tol:
-                    excess = s - dij
-                    # Shrink both as evenly as possible
-                    delta = 0.5 * excess
-                    di = min(delta, r[i])
-                    dj = min(delta, r[j])
-                    need = excess - (di + dj)
-                    if need > 0.0:
-                        if r[i] - di >= r[j] - dj:
-                            take = min(need, r[i] - di)
-                            di += take
-                            need -= take
-                        if need > 0.0:
-                            dj += min(need, r[j] - dj)
-                    r[i] = max(0.0, r[i] - di)
-                    r[j] = max(0.0, r[j] - dj)
-                    changed = True
-        if not changed:
-            break
-    return r
+    return centers, radii, float(np.sum(radii))
 # EVOLVE-BLOCK-END
 
 
@@ -236,4 +198,4 @@ if __name__ == "__main__":
     # AlphaEvolve improved this to 2.635
 
     # Uncomment to visualize:
-    visualize(centers, radii)
+    # visualize(centers, radii)

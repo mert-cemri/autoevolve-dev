@@ -6,8 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-# Removed unused imports to reduce overhead
-from scipy.signal import savgol_filter
+from scipy.signal import wiener
 
 
 def adaptive_filter(x, window_size=20):
@@ -40,116 +39,69 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Savitzky–Golay smoothing + derivative hysteresis with causal alignment.
-
-    - Global SG smooth preserves local polynomial structure (low phase distortion).
-    - SG derivative drives a Schmitt-trigger with confirmation to avoid false reversals.
-    - Trend-gated blending with a short-window SG improves responsiveness on real moves.
-    - Zero-order hold during unconfirmed flips suppresses micro-reversals.
-    - Returns causal-aligned endpoint series: filtered_full[window_size-1:].
+    Adaptive Wiener + causal EWMA with predictive boost and hysteresis.
+    Minimizes lag and false reversals while preserving trend direction.
+    Output trimmed to len(x) - window_size + 1.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
+    x = np.asarray(x, dtype=float)
+    N = len(x); W = int(window_size); eps = 1e-12
 
-    n = len(x)
-    W = window_size
+    # Stage 1: lightweight adaptive Wiener denoising
+    try:
+        x_w = wiener(x, mysize=max(5, W // 2)).astype(float)
+    except Exception:
+        x_w = x.copy()
 
-    # Determine SG window lengths (odd) with caps and robust fallbacks
-    wl = window_size if (window_size % 2 == 1) else window_size + 1
-    wl = min(wl, 51)
-    if wl > n:
-        wl = n if (n % 2 == 1) else n - 1
-    wl = max(3, wl)
-    poly = 2
-    if wl <= poly:
-        poly = max(1, wl - 1)
+    # Rolling variance (trailing W) for adaptation
+    def rolling_var(sig, W):
+        c1 = np.cumsum(sig, dtype=float); c2 = np.cumsum(sig * sig, dtype=float)
+        sumW = c1[W - 1:] - np.concatenate(([0.0], c1[:-W]))
+        sumW2 = c2[W - 1:] - np.concatenate(([0.0], c2[:-W]))
+        meanW = sumW / W
+        varW = np.maximum(sumW2 / W - meanW * meanW, 1e-12)
+        out = np.empty(N, dtype=float); out[: W - 1] = varW[0]; out[W - 1 :] = varW
+        return out
 
-    wl_short = max(5, wl // 2)
-    if wl_short % 2 == 0:
-        wl_short += 1
-    if wl_short > n:
-        wl_short = n if (n % 2 == 1) else n - 1
-    wl_short = max(3, min(wl_short, wl - 2 if wl >= 5 else wl))
-    poly_s = min(2, wl_short - 1)
+    local_var = rolling_var(x_w, W); global_var = float(np.var(x_w) + eps)
 
-    # Full-signal SG smoothing and derivative
-    y_sg_full = savgol_filter(x, window_length=wl, polyorder=poly, mode='interp')
-    d_sg_full = savgol_filter(x, window_length=wl, polyorder=poly, deriv=1, delta=1.0, mode='interp')
-    y_sg_short = savgol_filter(x, window_length=wl_short, polyorder=poly_s, mode='interp')
+    # Stage 2: variance-adaptive EWMA with predictive step and hysteresis
+    a_min, a_max = 0.05, 0.60
+    alpha = a_min + (a_max - a_min) * (local_var / (local_var + global_var))
+    y_full = np.empty(N, dtype=float); y_full[0] = x_w[0]
+    last_dir = 0
 
-    # Robust noise estimate from MAD of first differences
-    dx = np.diff(x)
-    if dx.size == 0:
-        return np.array([])  # degenerate case
-    mad = np.median(np.abs(dx - np.median(dx))) + 1e-12
-    sigma = 1.4826 * mad
-    thr_low = 0.5 * sigma
-    thr_high = 1.5 * sigma
-    m_confirm = max(1, W // 8)
+    for t in range(1, N):
+        # EWMA proposal + small predictor to cut lag
+        y_prop = y_full[t - 1] + alpha[t] * (x_w[t] - y_full[t - 1])
+        slope = x_w[t] - x_w[t - 1]
+        var_ratio = local_var[t] / (local_var[t] + global_var)
+        y_prop += 0.12 * (0.5 + 0.5 * var_ratio) * slope
 
-    # Derivative hysteresis with confirmation
-    y_full = np.zeros(n, dtype=float)
-    prev_sign = 0
-    init_slice = d_sg_full[: min(n, wl)]
-    init_med = float(np.median(init_slice)) if init_slice.size > 0 else 0.0
-    if init_med > thr_high:
-        prev_sign = 1
-    elif init_med < -thr_high:
-        prev_sign = -1
-    else:
-        prev_sign = 0
+        dy = y_prop - y_full[t - 1]
+        thr = np.sqrt(local_var[t] + eps); tau = 0.5 * thr
 
-    conf_target = 0  # candidate new sign
-    conf_count = 0
-    y_prev = y_sg_full[0]
-    y_prev_prev = y_prev
-
-    for i in range(n):
-        di = float(d_sg_full[i])
-
-        # Detect strong crossing beyond high threshold
-        s_cross = 1 if di > thr_high else (-1 if di < -thr_high else 0)
-        if s_cross != 0 and s_cross != prev_sign:
-            if conf_target != s_cross:
-                conf_target = s_cross
-                conf_count = 0
-
-        # Require m_confirm consecutive samples beyond low threshold in the candidate direction
-        if conf_target != 0:
-            if (np.sign(di) == conf_target) and (abs(di) > thr_low):
-                conf_count += 1
-                if conf_count >= m_confirm:
-                    prev_sign = conf_target
-                    conf_target = 0
-                    conf_count = 0
-            else:
-                conf_count = 0
-
-        # If a flip is not yet confirmed, hold output (ZOH) to suppress micro-reversals
-        if conf_target != 0 and s_cross != 0 and s_cross != prev_sign:
-            y_cand = y_prev
+        # Soft-threshold small steps
+        if abs(dy) <= tau:
+            dy = 0.0
         else:
-            # Blend full and short SG based on derivative magnitude (more weight to short when strong trend)
-            if thr_high > thr_low:
-                strength = (abs(di) - thr_low) / (thr_high - thr_low + 1e-12)
-                strength = float(np.clip(strength, 0.0, 1.0))
-            else:
-                strength = 0.0
-            w_short = 0.6 * strength
-            y_cand = (1.0 - w_short) * y_sg_full[i] + w_short * y_sg_short[i]
+            dy = np.sign(dy) * (abs(dy) - tau)
 
-        # Optional small causal median filter to remove tiny oscillations
-        if i >= 2:
-            y_out = float(np.median((y_prev_prev, y_prev, y_cand)))
-        elif i == 1:
-            y_out = float(np.median((y_prev, y_cand, y_cand)))
-        else:
-            y_out = float(y_cand)
+        # Hysteresis: reject weak sign flips
+        sgn = 0 if dy == 0.0 else (1 if dy > 0 else -1)
+        if last_dir != 0 and sgn != 0 and sgn != last_dir and abs(dy) < thr:
+            dy = 0.0
+            sgn = last_dir
 
-        y_full[i] = y_out
-        y_prev_prev, y_prev = y_prev, y_out
+        # Step limiting to avoid spikes
+        max_step = 3.0 * thr
+        dy = float(np.clip(dy, -max_step, max_step))
 
-    # Causal-aligned endpoint series
+        y_full[t] = y_full[t - 1] + dy
+        if dy != 0.0:
+            last_dir = 1 if dy > 0 else -1
+
     return y_full[W - 1 :]
 
 

@@ -1,86 +1,51 @@
 # EVOLVE-BLOCK-START
+"""Constructor-based circle packing for n=26 circles (explicit layout)"""
 import numpy as np
 
+
 def construct_packing():
-    # Explicit 26-circle constructor:
-    # - 25 circles on a 5x5 square grid with spacing 0.2 (target equal radius ~0.1)
-    # - 1 additional small circle centered in a grid hole to harvest leftover space
+    """
+    Construct an explicit arrangement of 26 circles in a unit square.
+
+    Layout strategy:
+    - Four rows of 5 circles with radius r5 ≈ 0.1
+    - One row of 6 circles with radius r6 ≈ 1/12
+    Rows are vertically separated so adjacent rows either touch or have slack,
+    guaranteeing no overlap and all circles inside the unit square.
+
+    Returns:
+        centers: (26,2) array of (x,y) centers
+        radii: (26,) array of radii
+        sum_of_radii: float sum of radii
+    """
     n = 26
-    centers = np.zeros((n, 2), dtype=float)
+    eps = 1e-4
+    r5 = 0.1 - eps
+    r6 = 1.0 / 12.0 - eps
 
-    R = 0.10
-    step = 2 * R  # 0.2
-    xs = R + step * np.arange(5)  # [0.1, 0.3, 0.5, 0.7, 0.9]
-    ys = xs.copy()
+    centers = np.zeros((n, 2))
+    radii = np.zeros(n)
 
-    # Place the 25 grid centers
-    idx = 0
-    for y in ys:
-        for x in xs:
-            centers[idx] = [x, y]
-            idx += 1
+    # Four rows of 5 with radius r5, equally spaced horizontally and vertically
+    xs5 = [r5 + 2 * r5 * i for i in range(5)]
+    ys5 = [r5 + 2 * r5 * j for j in range(4)]  # ~0.1, 0.3, 0.5, 0.7
+    k = 0
+    for y in ys5:
+        for x in xs5:
+            centers[k] = (x, y)
+            radii[k] = r5
+            k += 1
 
-    # Place the extra circle at the center of one grid hole
-    # Choose the central hole between (0.5,0.5),(0.7,0.5),(0.5,0.7),(0.7,0.7)
-    centers[idx] = [xs[2] + R, ys[2] + R]  # (0.6, 0.6)
+    # One top row of 6 with radius r6, placed at y = 1 - r6
+    xs6 = [r6 + 2 * r6 * i for i in range(6)]
+    y6 = 1.0 - r6
+    for x in xs6:
+        centers[k] = (x, y6)
+        radii[k] = r6
+        k += 1
 
-    # Assign radii explicitly: 25 large with 0.10, and 1 small computed to be tangent
-    radii = np.zeros(n, dtype=float)
-    radii[:25] = R
-
-    # Compute feasible radius for the extra circle (tangent to existing ones and inside square)
-    x, y = centers[25]
-    border_limit = min(x, y, 1 - x, 1 - y)
-    dists = np.sqrt(np.sum((centers[:25] - centers[25])**2, axis=1))
-    pair_limits = dists - radii[:25]
-    r_extra = max(0.0, min(border_limit, np.min(pair_limits)))
-    radii[25] = r_extra
-
-    return centers, radii, float(np.sum(radii))
-
-
-def compute_max_radii(centers, max_iter=2000, tol=1e-12):
-    # A conservative feasibility projector (not used by the constructor above),
-    # kept for compatibility and possible future use.
-    n = centers.shape[0]
-    x = centers[:, 0]; y = centers[:, 1]
-    border = np.minimum(np.minimum(x, 1 - x), np.minimum(y, 1 - y))
-
-    # Start from half of nearest distance (safe-ish initial guess), clipped by borders
-    D = np.sqrt(((centers[:, None, :] - centers[None, :, :])**2).sum(axis=2))
-    D[np.arange(n), np.arange(n)] = np.inf
-    r = 0.5 * np.min(D, axis=1)
-    r = np.minimum(r, border)
-    r = np.maximum(r, 0.0)
-
-    # Iteratively enforce non-overlap by shrinking only as needed
-    for _ in range(max_iter):
-        changed = False
-
-        # Enforce borders
-        new_r = np.minimum(r, border)
-        if np.any(new_r + tol < r):
-            r = new_r
-            changed = True
-
-        # Enforce pairwise constraints r_i + r_j <= D_ij
-        for i in range(n):
-            for j in range(i + 1, n):
-                s = r[i] + r[j]
-                dij = D[i, j]
-                if s > dij + tol:
-                    excess = s - dij
-                    # Prefer shrinking the circle with larger current radius
-                    if r[i] >= r[j]:
-                        r[i] = max(0.0, r[i] - excess)
-                    else:
-                        r[j] = max(0.0, r[j] - excess)
-                    changed = True
-
-        if not changed:
-            break
-
-    return r
+    sum_radii = float(np.sum(radii))
+    return centers, radii, sum_radii
 # EVOLVE-BLOCK-END
 
 

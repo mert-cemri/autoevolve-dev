@@ -6,7 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-# Removed unused imports to reduce overhead
+from scipy.signal import savgol_filter
 
 
 def adaptive_filter(x, window_size=20):
@@ -39,59 +39,72 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Causal local linear regression with adaptive smoothing and slope hysteresis.
-
-    - Minimizes lag by predicting the window endpoint via linear fit.
-    - Reduces false reversals by adding hysteresis on slope sign changes.
-    - Adapts smoothing based on residual (noise) level in the window.
+    Savitzky–Golay smoothing with derivative-based predictive compensation.
+    Uses SG to preserve local polynomial structure, computes the first derivative
+    to reduce lag via small causal prediction, and applies a robust step limiter
+    to suppress noise-induced reversals.
+    Output length = len(x) - window_size + 1 by cropping with delay = window_size - 1.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
-    W = window_size
-    n_out = len(x) - W + 1
-    y = np.zeros(n_out)
+    N = len(x)
+    n_out = N - window_size + 1
 
-    idx = np.arange(W, dtype=float)
-    Sx = idx.sum()
-    Sxx = (idx * idx).sum()
-    denom = W * Sxx - Sx * Sx
+    # Choose SG parameters: odd window_length <= N and polyorder < window_length
+    wl = window_size if (window_size % 2 == 1) else window_size + 1
+    if wl > N:
+        wl = N if (N % 2 == 1) else N - 1
+    wl = max(3, wl)
+    polyorder = 3 if wl >= 5 else 2
+    if polyorder >= wl:
+        polyorder = wl - 1
 
-    prev_slope = 0.0
-    confirm = 0
+    # Global SG smoothing and derivative (edge-safe with mode='interp')
+    y_smooth = savgol_filter(x, window_length=wl, polyorder=polyorder, mode='interp')
+    y_deriv = savgol_filter(x, window_length=wl, polyorder=polyorder, deriv=1, delta=1.0, mode='interp')
 
-    for i in range(n_out):
-        w = x[i : i + W]
-        Sy = w.sum()
-        Sxy = float(np.dot(idx, w))
-        b = (W * Sxy - Sx * Sy) / denom  # slope
-        a = (Sy - b * Sx) / W            # intercept
+    # Predictive gain (can be tuned or adapted; conservative start)
+    gamma = 0.5
+    k = 1.8  # step limiter scale in [1.0, 3.0]
 
-        # Endpoint estimate (minimal phase delay)
-        y_est = a + b * (W - 1)
+    # Crop with causal alignment
+    delay = window_size - 1
+    start = delay
+    end = delay + n_out
 
-        # Residual-based adaptivity (more smoothing when residual/noise is high)
-        res = w - (a + b * idx)
-        noise_ratio = np.var(res) / (np.var(w) + 1e-12)
-        alpha = np.clip(0.9 - 0.6 * noise_ratio, 0.2, 0.9)
+    y = np.zeros(n_out, dtype=float)
+    prev = None
+    prev_step = 0.0
 
-        # Hysteresis to avoid noise-induced slope sign flips
-        if np.sign(b) != np.sign(prev_slope) and abs(b) < 1.5 * abs(prev_slope):
-            confirm += 1
-        else:
-            confirm = 0
-        if np.sign(b) != np.sign(prev_slope) and confirm < 2:
-            b *= 0.3  # damp transient reversals
-        else:
-            prev_slope = b
+    for j, i in enumerate(range(start, end)):
+        # Derivative-based one-step prediction to reduce lag
+        y_pred = y_smooth[i] + gamma * y_deriv[i]
 
-        y_est = a + b * (W - 1)
+        if j == 0:
+            y[j] = y_pred
+            prev = y[j]
+            prev_step = 0.0
+            continue
 
-        # Smooth output adaptively to reduce spurious slope changes
-        if i > 0:
-            y[i] = (1 - alpha) * y[i - 1] + alpha * y_est
-        else:
-            y[i] = y_est
+        # Robust local scale from trailing raw window
+        a = i - window_size + 1
+        b = i + 1
+        win = x[a:b]
+        med = np.median(win)
+        mad = np.median(np.abs(win - med)) + 1e-8
+        local_std = 1.4826 * mad
+        max_step = k * local_std
+
+        # Step limiting to avoid noise-induced jumps and false reversals
+        step = np.clip(y_pred - prev, -max_step, max_step)
+        if step * prev_step < 0 and abs(step) < 0.75 * max_step:
+            step *= 0.5  # hysteresis: damp weak direction flips
+
+        y_curr = prev + step
+        y[j] = y_curr
+        prev_step = y_curr - prev
+        prev = y_curr
 
     return y
 

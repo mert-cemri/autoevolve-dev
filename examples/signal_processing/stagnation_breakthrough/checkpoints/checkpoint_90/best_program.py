@@ -6,8 +6,7 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-from scipy.signal import medfilt, butter, filtfilt
-# Using scipy.signal for robust median prefilter and zero-phase filtering
+from scipy.signal import medfilt, wiener
 
 
 def adaptive_filter(x, window_size=20):
@@ -40,67 +39,99 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Two-stage robust zero-phase filtering with adaptive cutoff and endpoint correction.
+    Two-stage robust denoise pipeline:
+      (1) Adaptive Wiener denoising: scipy.signal.wiener(x, mysize=window_size//2 or 5)
+      (2) Variance-adaptive EWMA with hysteresis on derivative sign changes and
+          soft-thresholding to suppress false reversals. Optional short predictor
+          blend keeps responsiveness during variance spikes.
 
-    Pipeline:
-    1) Median prefilter (kernel=3) to remove isolated spikes.
-    2) Adaptive Butterworth lowpass with zero-phase filtfilt; cutoff is set from a
-       robust noise estimate (MAD of first differences) and clipped into [0.02, 0.45]
-       (fraction of Nyquist). Order kept small (3) for stability.
-    3) Local linear endpoint correction on the last window to reduce any residual end bias.
-    4) Return y[window_size-1:] to match sliding-window output length.
-
-    Fallback: If the input is too short for filtfilt padding, use a safe moving average.
+    Output is trimmed to len(x) - window_size + 1 (causal alignment).
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
     x = np.asarray(x, dtype=float)
-    n = x.shape[0]
-    W = window_size
+    N = len(x)
+    W = int(window_size)
 
-    # Stage 1: Median prefilter (robust spike suppression)
-    x_med = medfilt(x, kernel_size=3)
+    # Stage 1: Lightweight adaptive Wiener filter to suppress high-frequency jitter
+    wsize = max(5, W // 2)
+    try:
+        x_w = wiener(x, mysize=wsize, noise=None)
+    except Exception:
+        # Fallback: identity if Wiener fails
+        x_w = x.copy()
 
-    # Robust noise estimate from first differences
-    dx = np.diff(x_med)
-    mad = np.median(np.abs(dx)) if dx.size > 0 else 0.0
-    noise_sigma = 1.4826 * mad
-    baseline_sigma = 1e-3  # small baseline to normalize noise scale
-    noise_ratio = float(np.clip(noise_sigma / (baseline_sigma + 1e-12), 0.0, 3.0))
+    # Rolling variance (trailing window) using cumulative sums; vectorized
+    def rolling_var(sig, W):
+        c1 = np.cumsum(sig, dtype=float)
+        c2 = np.cumsum(sig * sig, dtype=float)
+        sumW = c1[W - 1:] - np.concatenate(([0.0], c1[:-W]))
+        sumW2 = c2[W - 1:] - np.concatenate(([0.0], c2[:-W]))
+        meanW = sumW / W
+        varW = np.maximum(sumW2 / W - meanW * meanW, 1e-12)
+        out = np.empty(N, dtype=float)
+        out[: W - 1] = varW[0]
+        out[W - 1 :] = varW
+        return out
 
-    # Adaptive cutoff selection (normalized to Nyquist)
-    base_cutoff = 0.15
-    k = 0.04
-    cutoff_norm = float(np.clip(base_cutoff - k * noise_ratio, 0.02, 0.45))
+    local_var = rolling_var(x_w, W)
+    global_var = float(np.var(x_w) + 1e-12)
 
-    # Stage 2: Butterworth low-pass + zero-phase filtfilt
-    order = 3
-    b, a = butter(order, cutoff_norm, btype="low", analog=False)
+    # Stage 2: Variance-adaptive EWMA (causal, single pass) with hysteresis
+    alpha_min, alpha_max = 0.05, 0.60
+    alpha = alpha_min + (alpha_max - alpha_min) * (local_var / (local_var + global_var))
+    alpha = np.clip(alpha, alpha_min, alpha_max)
 
-    # filtfilt requires enough samples for internal padding; fallback if too short
-    padlen = 3 * (max(len(a), len(b)) - 1)
-    if n <= padlen + 1:
-        return adaptive_filter(x, W)
+    y_full = np.zeros(N, dtype=float)
+    y_full[0] = x_w[0]
 
-    y0 = filtfilt(b, a, x_med)
+    # Hysteresis and soft-threshold parameters
+    h_factor = 1.0  # reversal acceptance threshold factor
+    k_pred_base = 0.12  # small linear predictor gain
 
-    # Endpoint linear correction on the last window to further reduce any residual lag
-    t = np.arange(W, dtype=float)
-    Sx = t.sum()
-    Sxx = float((t * t).sum())
-    denom = W * Sxx - Sx * Sx + 1e-12
-    w_last = x[-W:]
-    Sy = float(w_last.sum())
-    Sxy = float(np.dot(t, w_last))
-    b_lin = (W * Sxy - Sx * Sy) / denom
-    a_lin = (Sy - b_lin * Sx) / W
-    y_lin_end = a_lin + b_lin * (W - 1.0)
-    # Blend linear extrapolation into the final filtered sample
-    y0[-1] = 0.7 * y0[-1] + 0.3 * y_lin_end
+    last_dir = 0  # sign of last accepted derivative step
 
-    # Trim start to match sliding window output length
-    y = y0[W - 1:]
+    for t in range(1, N):
+        # EWMA proposal
+        y_prop = y_full[t - 1] + alpha[t] * (x_w[t] - y_full[t - 1])
+
+        # Predictor blending to reduce lag in volatile regions
+        slope = x_w[t] - x_w[t - 1]
+        var_ratio = local_var[t] / (local_var[t] + global_var)  # in [0,1]
+        y_prop += k_pred_base * (0.5 + 0.5 * var_ratio) * slope
+
+        # Proposed incremental step
+        dy_raw = y_prop - y_full[t - 1]
+
+        # Variance-tied thresholding
+        thr = h_factor * np.sqrt(local_var[t])
+        tau = 0.5 * thr  # soft-threshold level
+
+        # Soft-threshold derivative to clip small oscillations
+        mag = abs(dy_raw)
+        if mag <= tau:
+            dy_soft = 0.0
+        else:
+            dy_soft = np.sign(dy_raw) * (mag - tau)
+
+        # Hysteresis: only accept sign change if step is strong enough
+        curr_dir = 0 if dy_soft == 0.0 else (1 if dy_soft > 0 else -1)
+        if last_dir != 0 and curr_dir != 0 and curr_dir != last_dir:
+            if abs(dy_soft) < thr:
+                dy_soft = 0.0
+                curr_dir = last_dir  # preserve previous direction
+
+        # Step limiting based on local variance to avoid spikes
+        max_step = 3.0 * np.sqrt(local_var[t]) + 1e-12
+        dy = float(np.clip(dy_soft, -max_step, max_step))
+
+        y_full[t] = y_full[t - 1] + dy
+        if dy != 0.0:
+            last_dir = 1 if dy > 0 else -1
+
+    # Alignment: trim to start at index window_size - 1
+    y = y_full[W - 1 :]
     return y
 
 

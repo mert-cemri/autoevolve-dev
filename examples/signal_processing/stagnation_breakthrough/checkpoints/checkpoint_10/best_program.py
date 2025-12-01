@@ -6,7 +6,6 @@ This algorithm implements a sliding window approach to filter volatile, non-stat
 time series data while minimizing noise and preserving signal dynamics.
 """
 import numpy as np
-# Removed unused imports to reduce overhead
 
 
 def adaptive_filter(x, window_size=20):
@@ -39,59 +38,48 @@ def adaptive_filter(x, window_size=20):
 
 def enhanced_filter_with_trend_preservation(x, window_size=20):
     """
-    Causal local linear regression with adaptive smoothing and slope hysteresis.
-
-    - Minimizes lag by predicting the window endpoint via linear fit.
-    - Reduces false reversals by adding hysteresis on slope sign changes.
-    - Adapts smoothing based on residual (noise) level in the window.
+    Enhanced causal filter with trend preservation using exponentially weighted
+    local linear regression and a small predictive step to reduce lag.
+    It also smooths the slope estimate and limits step size to suppress
+    noise-induced reversals.
     """
     if len(x) < window_size:
         raise ValueError(f"Input signal length ({len(x)}) must be >= window_size ({window_size})")
 
-    W = window_size
-    n_out = len(x) - W + 1
-    y = np.zeros(n_out)
+    n = len(x) - window_size + 1
+    y = np.zeros(n, dtype=float)
 
-    idx = np.arange(W, dtype=float)
-    Sx = idx.sum()
-    Sxx = (idx * idx).sum()
-    denom = W * Sxx - Sx * Sx
+    # Precompute design and weights for trailing-window WLS (degree-1 polynomial)
+    t = np.arange(window_size, dtype=float)
+    A = np.column_stack((np.ones(window_size), t))
+    denom = max(1, window_size - 1)
+    # Decay chosen so ~95% mass lies within the window while emphasizing recency
+    decay = np.exp(-3.0 / denom)
+    w = decay ** ((window_size - 1) - t)  # largest weight on most recent sample
+    Aw = A * w[:, None]
+    Minv = np.linalg.pinv(Aw.T @ A)  # stable 2x2 inverse
 
-    prev_slope = 0.0
-    confirm = 0
+    slope_s = None
+    ph = 0.5  # small predictive horizon to offset residual lag
 
-    for i in range(n_out):
-        w = x[i : i + W]
-        Sy = w.sum()
-        Sxy = float(np.dot(idx, w))
-        b = (W * Sxy - Sx * Sy) / denom  # slope
-        a = (Sy - b * Sx) / W            # intercept
+    for i in range(n):
+        win = x[i : i + window_size]
+        b = Aw.T @ win
+        beta = Minv @ b  # [intercept, slope]
+        slope = beta[1]
+        slope_s = slope if slope_s is None else 0.7 * slope_s + 0.3 * slope  # slope smoothing
 
-        # Endpoint estimate (minimal phase delay)
-        y_est = a + b * (W - 1)
+        # Estimate at current time (causal, t = window_size - 1), then small prediction
+        y_curr = beta[0] + beta[1] * (window_size - 1)
+        y_pred = y_curr + ph * slope_s
 
-        # Residual-based adaptivity (more smoothing when residual/noise is high)
-        res = w - (a + b * idx)
-        noise_ratio = np.var(res) / (np.var(w) + 1e-12)
-        alpha = np.clip(0.9 - 0.6 * noise_ratio, 0.2, 0.9)
-
-        # Hysteresis to avoid noise-induced slope sign flips
-        if np.sign(b) != np.sign(prev_slope) and abs(b) < 1.5 * abs(prev_slope):
-            confirm += 1
+        if i == 0:
+            y[i] = y_pred
         else:
-            confirm = 0
-        if np.sign(b) != np.sign(prev_slope) and confirm < 2:
-            b *= 0.3  # damp transient reversals
-        else:
-            prev_slope = b
-
-        y_est = a + b * (W - 1)
-
-        # Smooth output adaptively to reduce spurious slope changes
-        if i > 0:
-            y[i] = (1 - alpha) * y[i - 1] + alpha * y_est
-        else:
-            y[i] = y_est
+            # Limit per-step change to reduce spurious reversals on bursts of noise
+            max_step = 3.0 * np.std(win) / max(1.0, window_size)
+            step = np.clip(y_pred - y[i - 1], -max_step, max_step)
+            y[i] = y[i - 1] + step
 
     return y
 
