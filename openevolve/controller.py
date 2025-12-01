@@ -527,7 +527,8 @@ Provide the rewritten code:
         try:
             self.parallel_controller = ProcessParallelController(
                 self.config, self.evaluation_file, self.database, self.evolution_tracer,
-                file_suffix=self.config.file_suffix
+                file_suffix=self.config.file_suffix,
+                output_dir=self.output_dir  # Pass output_dir for correct log location
             )
 
             # Set up signal handlers for graceful shutdown
