@@ -5,7 +5,7 @@ BASE="$(cd "$(dirname "$0")" && pwd)"
 
 # === EDIT THESE ===
 TASK="signal_processing"
-OUTPUT="stagnation_breakthrough"
+OUTPUT="breakthrough_paradigms_and_mert"
 
 # === RUN ===
 EXAMPLE="${BASE}/examples/${TASK}"
