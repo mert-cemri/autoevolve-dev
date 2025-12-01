@@ -79,12 +79,17 @@ def evaluate(program_path):
                 "error": "Missing algorithm function",
             }
 
-        # Test on different datasets
-        test_files = ["datasets/movies.csv",
-        "datasets/beer.csv",
-        "datasets/BIRD.csv",
-        "datasets/PDMX.csv",
-        "datasets/products.csv"]
+        # Get the directory where this evaluator script is located
+        evaluator_dir = os.path.dirname(os.path.abspath(__file__))
+
+        # Test on different datasets (use absolute paths)
+        test_files = [
+            os.path.join(evaluator_dir, "datasets/movies.csv"),
+            os.path.join(evaluator_dir, "datasets/beer.csv"),
+            os.path.join(evaluator_dir, "datasets/BIRD.csv"),
+            os.path.join(evaluator_dir, "datasets/PDMX.csv"),
+            os.path.join(evaluator_dir, "datasets/products.csv"),
+        ]
 
         col_merges = [
             [['movieinfo', 'movietitle', 'rottentomatoeslink']],
@@ -157,11 +162,15 @@ def evaluate(program_path):
 
 
 if __name__ == "__main__":
-    test_files = ["datasets/movies.csv",
-        "datasets/beer.csv",
-        "datasets/BIRD.csv",
-        "datasets/PDMX.csv",
-        "datasets/products.csv"]
+    # Get the directory where this evaluator script is located
+    evaluator_dir = os.path.dirname(os.path.abspath(__file__))
+    test_files = [
+        os.path.join(evaluator_dir, "datasets/movies.csv"),
+        os.path.join(evaluator_dir, "datasets/beer.csv"),
+        os.path.join(evaluator_dir, "datasets/BIRD.csv"),
+        os.path.join(evaluator_dir, "datasets/PDMX.csv"),
+        os.path.join(evaluator_dir, "datasets/products.csv"),
+    ]
     col_merges = [
         [['movieinfo', 'movietitle', 'rottentomatoeslink']],
         [['beer/beerId', 'beer/name']],

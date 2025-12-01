@@ -224,6 +224,205 @@ class OpenEvolve:
         with open(self.initial_program_path, "r") as f:
             return f.read()
 
+    async def _generate_island_seeds(
+        self, initial_program: Program, num_islands: int, start_iteration: int
+    ) -> List[Program]:
+        """
+        Generate N variations of the initial program for island seeding.
+
+        This creates diverse starting points for each island by using the LLM
+        to generate variations of the initial program. Island 0 gets the original
+        program, while Islands 1 to N-1 get LLM-generated variations.
+
+        Args:
+            initial_program: The original evaluated initial program
+            num_islands: Number of islands (and thus seed variations) to create
+            start_iteration: The starting iteration number
+
+        Returns:
+            List of Program objects, one for each island
+        """
+        seeds = [initial_program]  # Island 0 gets the original
+
+        if num_islands <= 1:
+            return seeds
+
+        # Prompt template for generating variations
+        # Respects EVOLVE-BLOCK markers if present
+        variation_prompt = """Rewrite the following code using a different algorithmic approach or implementation strategy.
+
+IMPORTANT RULES:
+1. If the code contains `# EVOLVE-BLOCK-START` and `# EVOLVE-BLOCK-END` markers, ONLY modify the code between these markers. Keep all code outside the markers exactly as-is.
+2. If there are no EVOLVE-BLOCK markers, you may modify the entire implementation.
+3. Maintain the same inputs, outputs, and overall functionality.
+4. Use a significantly different approach (different algorithm, data structure, or optimization strategy).
+5. Return ONLY the complete code, no explanations.
+
+Original code:
+```{language}
+{code}
+```
+
+Provide the rewritten code:
+```{language}
+"""
+
+        logger.info(f"Generating {num_islands - 1} seed variations for islands 1-{num_islands - 1}")
+
+        for island_idx in range(1, num_islands):
+            try:
+                logger.debug(f"Generating seed variation for island {island_idx}")
+
+                # Generate variation with high temperature for diversity
+                prompt = variation_prompt.format(
+                    language=self.config.language,
+                    code=initial_program.code
+                )
+
+                variation_response = await self.llm_ensemble.generate_with_context(
+                    system_message="You are an expert programmer. Generate diverse code variations while maintaining functionality.",
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.9,  # High temperature for diversity
+                )
+
+                if not variation_response:
+                    logger.warning(f"Island {island_idx}: Empty response, using original program")
+                    # Create a copy of the original for this island
+                    seed = Program(
+                        id=str(uuid.uuid4()),
+                        code=initial_program.code,
+                        language=self.config.language,
+                        parent_id=initial_program.id,
+                        generation=0,
+                        metrics=initial_program.metrics.copy(),
+                        iteration_found=start_iteration,
+                        metadata={"island": island_idx, "seed_type": "copy"},
+                    )
+                    seeds.append(seed)
+                    continue
+
+                # Extract code from response (handle markdown fences)
+                variation_code = self._extract_code_from_response(
+                    variation_response, self.config.language
+                )
+
+                if not variation_code or len(variation_code.strip()) < 10:
+                    logger.warning(f"Island {island_idx}: Invalid code extracted, using original")
+                    seed = Program(
+                        id=str(uuid.uuid4()),
+                        code=initial_program.code,
+                        language=self.config.language,
+                        parent_id=initial_program.id,
+                        generation=0,
+                        metrics=initial_program.metrics.copy(),
+                        iteration_found=start_iteration,
+                        metadata={"island": island_idx, "seed_type": "copy"},
+                    )
+                    seeds.append(seed)
+                    continue
+
+                # Evaluate the variation
+                variation_id = str(uuid.uuid4())
+                try:
+                    variation_metrics = await self.evaluator.evaluate_program(
+                        variation_code, variation_id
+                    )
+                except Exception as e:
+                    logger.warning(f"Island {island_idx}: Evaluation failed ({e}), using original")
+                    seed = Program(
+                        id=str(uuid.uuid4()),
+                        code=initial_program.code,
+                        language=self.config.language,
+                        parent_id=initial_program.id,
+                        generation=0,
+                        metrics=initial_program.metrics.copy(),
+                        iteration_found=start_iteration,
+                        metadata={"island": island_idx, "seed_type": "copy"},
+                    )
+                    seeds.append(seed)
+                    continue
+
+                # Create the seed program
+                seed = Program(
+                    id=variation_id,
+                    code=variation_code,
+                    language=self.config.language,
+                    parent_id=initial_program.id,
+                    generation=0,
+                    metrics=variation_metrics,
+                    iteration_found=start_iteration,
+                    metadata={"island": island_idx, "seed_type": "variation"},
+                )
+                seeds.append(seed)
+
+                # Log the variation's score
+                score = variation_metrics.get("combined_score", sum(
+                    v for v in variation_metrics.values()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                ) / max(1, len([v for v in variation_metrics.values() if isinstance(v, (int, float))])))
+                logger.info(f"Island {island_idx}: Generated seed variation (score: {score:.4f})")
+
+            except Exception as e:
+                logger.error(f"Island {island_idx}: Failed to generate variation: {e}")
+                # Fall back to copy of original
+                seed = Program(
+                    id=str(uuid.uuid4()),
+                    code=initial_program.code,
+                    language=self.config.language,
+                    parent_id=initial_program.id,
+                    generation=0,
+                    metrics=initial_program.metrics.copy(),
+                    iteration_found=start_iteration,
+                    metadata={"island": island_idx, "seed_type": "copy"},
+                )
+                seeds.append(seed)
+
+        logger.info(f"Generated {len(seeds)} seed programs for {num_islands} islands")
+        return seeds
+
+    def _extract_code_from_response(self, response: str, language: str) -> str:
+        """
+        Extract code from LLM response, handling markdown fences.
+
+        Args:
+            response: The LLM response text
+            language: The programming language
+
+        Returns:
+            Extracted code string
+        """
+        import re
+
+        # Try to find code in markdown fences
+        # Pattern: ```language ... ``` or ``` ... ```
+        patterns = [
+            rf"```{language}\s*\n(.*?)```",  # ```python ... ```
+            rf"```{language.lower()}\s*\n(.*?)```",  # ```python ... ```
+            r"```\s*\n(.*?)```",  # ``` ... ```
+        ]
+
+        for pattern in patterns:
+            match = re.search(pattern, response, re.DOTALL | re.IGNORECASE)
+            if match:
+                return match.group(1).strip()
+
+        # If no markdown fences, return the whole response (minus common prefixes)
+        # Remove common prefixes like "Here's the code:" etc.
+        lines = response.strip().split('\n')
+        code_lines = []
+        in_code = False
+
+        for line in lines:
+            # Skip lines that look like explanations
+            if not in_code and any(phrase in line.lower() for phrase in [
+                "here's", "here is", "the code", "rewritten", "modified"
+            ]) and ':' in line:
+                continue
+            in_code = True
+            code_lines.append(line)
+
+        return '\n'.join(code_lines).strip()
+
     async def run(
         self,
         iterations: Optional[int] = None,
@@ -276,9 +475,8 @@ class OpenEvolve:
                 language=self.config.language,
                 metrics=initial_metrics,
                 iteration_found=start_iteration,
+                metadata={"island": 0, "seed_type": "original"},
             )
-
-            self.database.add(initial_program)
 
             # Check if combined_score is present in the metrics
             if "combined_score" not in initial_metrics:
@@ -296,6 +494,29 @@ class OpenEvolve:
                         f"For better evolution results, please modify your evaluator to return a 'combined_score' "
                         f"metric that properly weights different aspects of program performance."
                     )
+
+            # Generate diverse seed programs for each island
+            num_islands = self.config.database.num_islands
+            if num_islands > 1:
+                logger.info(f"Generating {num_islands} diverse seed programs for islands")
+                seed_programs = await self._generate_island_seeds(
+                    initial_program, num_islands, start_iteration
+                )
+
+                # Distribute seeds across islands
+                for island_idx, seed in enumerate(seed_programs):
+                    self.database.add(seed, target_island=island_idx)
+                    score = seed.metrics.get("combined_score", 0)
+                    seed_type = seed.metadata.get("seed_type", "unknown")
+                    logger.info(
+                        f"  Island {island_idx}: {seed_type} seed (score: {score:.4f})"
+                    )
+
+                logger.info(f"Distributed {len(seed_programs)} seed programs across {num_islands} islands")
+            else:
+                # Single island - just add the initial program
+                self.database.add(initial_program, target_island=0)
+                logger.info("Added initial program to single island")
         else:
             logger.info(
                 f"Skipping initial program addition (resuming from iteration {start_iteration} "

@@ -54,6 +54,7 @@ class Program:
     generation: int = 0
     timestamp: float = field(default_factory=time.time)
     iteration_found: int = 0  # Track which iteration this program was found
+    visit_count: int = 0  # Times selected as parent for mutation (for visit-count exploration)
 
     # Performance metrics
     metrics: Dict[str, float] = field(default_factory=dict)
@@ -145,6 +146,9 @@ class ProgramDatabase:
         # Track best program per island for proper island-based evolution
         self.island_best_programs: List[Optional[str]] = [None] * config.num_islands
 
+        # Track when each island's best program was last improved (for stagnation detection)
+        self.island_best_changed_at: List[int] = [0] * config.num_islands
+
         # Track the last iteration number (for resuming)
         self.last_iteration: int = 0
 
@@ -206,6 +210,12 @@ class ProgramDatabase:
                 f"Adaptive search enabled: window={self.adaptive_window_size}, "
                 f"exploration range=[{self.adaptive_min_exploration}, {self.adaptive_max_exploration}]"
             )
+
+        # Stagnation detection and adaptive exploration parameters
+        self.exploitation_temperature: float = getattr(config, "exploitation_temperature", 1.0)
+        self.stagnation_threshold: int = getattr(config, "stagnation_threshold", 10)
+        self.stagnation_multi_child_count: int = getattr(config, "stagnation_multi_child_count", 3)
+        self.sibling_context_limit: int = getattr(config, "sibling_context_limit", 5)
             
 
     def add(
@@ -399,17 +409,20 @@ class ProgramDatabase:
         # Select parent program
         parent = self._sample_parent()
 
+        # Increment visit count when selected as parent
+        parent.visit_count += 1
+
         # Select inspirations
         if num_inspirations is None:
             num_inspirations = 5  # Default for backward compatibility
         inspirations = self._sample_inspirations(parent, n=num_inspirations)
 
-        logger.debug(f"Sampled parent {parent.id} and {len(inspirations)} inspirations")
+        logger.debug(f"Sampled parent {parent.id} (visit_count={parent.visit_count}) and {len(inspirations)} inspirations")
         return parent, inspirations
 
     def sample_from_island(
         self, island_id: int, num_inspirations: Optional[int] = None
-    ) -> Tuple[Program, List[Program]]:
+    ) -> Tuple[Program, List[Program], str]:
         """
         Sample a program and inspirations from a specific island without modifying current_island
 
@@ -424,7 +437,8 @@ class ProgramDatabase:
             num_inspirations: Number of inspiration programs to sample (defaults to 5)
 
         Returns:
-            Tuple of (parent_program, inspiration_programs)
+            Tuple of (parent_program, inspiration_programs, sampling_mode)
+            where sampling_mode is one of "exploration", "exploitation", or "weighted"
         """
         # Ensure valid island ID
         island_id = island_id % len(self.islands)
@@ -487,11 +501,14 @@ class ProgramDatabase:
             if pid in self.programs
         ]
 
+        # Increment visit count when selected as parent
+        parent.visit_count += 1
+
         logger.debug(
-            f"Sampled parent {parent.id} and {len(inspirations)} inspirations from island {island_id} "
+            f"Sampled parent {parent.id} (visit_count={parent.visit_count}) and {len(inspirations)} inspirations from island {island_id} "
             f"(mode: {sampling_mode}, rand_val: {rand_val:.3f})"
         )
-        return parent, inspirations
+        return parent, inspirations, sampling_mode
 
     def get_best_program(self, metric: Optional[str] = None) -> Optional[Program]:
         """
@@ -648,6 +665,7 @@ class ProgramDatabase:
             "archive": list(self.archive),
             "best_program_id": self.best_program_id,
             "island_best_programs": self.island_best_programs,
+            "island_best_changed_at": self.island_best_changed_at,  # For stagnation tracking
             "last_iteration": iteration or self.last_iteration,
             "current_island": self.current_island,
             "island_generations": self.island_generations,
@@ -684,6 +702,9 @@ class ProgramDatabase:
             self.best_program_id = metadata.get("best_program_id")
             self.island_best_programs = metadata.get(
                 "island_best_programs", [None] * len(saved_islands)
+            )
+            self.island_best_changed_at = metadata.get(
+                "island_best_changed_at", [0] * len(saved_islands)
             )
             self.last_iteration = metadata.get("last_iteration", 0)
             self.current_island = metadata.get("current_island", 0)
@@ -722,6 +743,10 @@ class ProgramDatabase:
         # Ensure island_best_programs list has correct length
         if len(self.island_best_programs) != len(self.islands):
             self.island_best_programs = [None] * len(self.islands)
+
+        # Ensure island_best_changed_at list has correct length (for stagnation tracking)
+        if len(self.island_best_changed_at) != len(self.islands):
+            self.island_best_changed_at = [0] * len(self.islands)
 
         logger.info(f"Loaded database with {len(self.programs)} programs from {path}")
 
@@ -1233,6 +1258,7 @@ class ProgramDatabase:
         current_island_best_id = self.island_best_programs[island_idx]
         if current_island_best_id is None:
             self.island_best_programs[island_idx] = program.id
+            self.island_best_changed_at[island_idx] = self.last_iteration  # Track when best changed
             logger.debug(f"Set initial best program for island {island_idx} to {program.id}")
             return
 
@@ -1242,6 +1268,7 @@ class ProgramDatabase:
                 f"Island {island_idx} best program {current_island_best_id} no longer exists, updating to {program.id}"
             )
             self.island_best_programs[island_idx] = program.id
+            self.island_best_changed_at[island_idx] = self.last_iteration  # Track when best changed
             return
 
         current_island_best = self.programs[current_island_best_id]
@@ -1250,6 +1277,7 @@ class ProgramDatabase:
         if self._is_better(program, current_island_best):
             old_id = current_island_best_id
             self.island_best_programs[island_idx] = program.id
+            self.island_best_changed_at[island_idx] = self.last_iteration  # Track when best changed
 
             # Log the change
             if (
@@ -1267,6 +1295,56 @@ class ProgramDatabase:
                 logger.debug(
                     f"Island {island_idx}: New best program {program.id} replaces {old_id}"
                 )
+
+    def get_island_stagnation(self, island_idx: int) -> int:
+        """
+        Get the number of iterations since an island's best program improved.
+
+        This is used for stagnation detection - if stagnation exceeds a threshold,
+        we can trigger multi-child generation or other interventions.
+
+        Args:
+            island_idx: Island index to check
+
+        Returns:
+            Number of iterations since the island's best program was improved
+        """
+        if island_idx >= len(self.island_best_changed_at):
+            return 0
+        return self.last_iteration - self.island_best_changed_at[island_idx]
+
+    def is_island_stagnating(self, island_idx: int) -> bool:
+        """
+        Check if an island is stagnating (best hasn't improved for stagnation_threshold iterations).
+
+        Args:
+            island_idx: Island index to check
+
+        Returns:
+            True if the island is stagnating
+        """
+        return self.get_island_stagnation(island_idx) > self.stagnation_threshold
+
+    def get_children(self, parent_id: str, limit: Optional[int] = None) -> List[Program]:
+        """
+        Get all children of a parent program, sorted by iteration_found (most recent first).
+
+        This is used to provide sibling context to the LLM when mutating a parent,
+        so it can learn from what worked and what didn't in previous mutations.
+
+        Args:
+            parent_id: ID of the parent program
+            limit: Maximum number of children to return (defaults to sibling_context_limit)
+
+        Returns:
+            List of child programs, sorted by iteration_found (most recent first)
+        """
+        if limit is None:
+            limit = self.sibling_context_limit
+
+        children = [p for p in self.programs.values() if p.parent_id == parent_id]
+        children.sort(key=lambda p: p.iteration_found, reverse=True)
+        return children[:limit]
 
     def _track_improvement(self, program: Program, prev_best_fitness: Optional[float]) -> None:
         """
@@ -1448,13 +1526,24 @@ class ProgramDatabase:
             else:
                 return next(iter(self.programs.values()))
 
-        # Sample from valid programs
-        parent_id = random.choice(valid_programs)
-        return self.programs[parent_id]
+        # Use inverse visit-count weighting for exploration
+        # Programs with lower visit_count get higher probability of being selected
+        # This encourages trying programs that haven't been explored much
+        valid_program_objects = [self.programs[pid] for pid in valid_programs]
+        weights = np.array([1.0 / (p.visit_count + 1) for p in valid_program_objects])
+        weights = weights / np.sum(weights)  # Normalize
+
+        # Sample according to inverse visit-count weights
+        selected_idx = np.random.choice(len(valid_program_objects), p=weights)
+        return valid_program_objects[selected_idx]
 
     def _sample_exploitation_parent(self) -> Program:
         """
-        Sample a parent for exploitation (from archive/elite programs)
+        Sample a parent for exploitation using softmax-weighted fitness sampling.
+
+        Uses softmax weighting: P(parent) ∝ exp(fitness / temperature)
+        Higher temperature → more uniform distribution (more exploration)
+        Lower temperature → more greedy selection (more exploitation)
         """
         if not self.archive:
             # Fallback to exploration if no archive
@@ -1484,13 +1573,28 @@ class ProgramDatabase:
             if self.programs[pid].metadata.get("island") == self.current_island
         ]
 
-        if archive_programs_in_island:
-            parent_id = random.choice(archive_programs_in_island)
-            return self.programs[parent_id]
-        else:
-            # Fall back to any valid archive program if current island has none
-            parent_id = random.choice(valid_archive)
-            return self.programs[parent_id]
+        # Select candidate pool (island archive if available, otherwise full archive)
+        candidate_ids = archive_programs_in_island if archive_programs_in_island else valid_archive
+        candidate_programs = [self.programs[pid] for pid in candidate_ids]
+
+        # Use softmax-weighted sampling based on fitness
+        fitness_scores = np.array([
+            get_fitness_score(p.metrics, self.config.feature_dimensions)
+            for p in candidate_programs
+        ])
+
+        # Softmax with temperature (for numerical stability, subtract max)
+        temperature = self.exploitation_temperature
+        if temperature <= 0:
+            temperature = 1.0  # Prevent division by zero
+
+        # Compute softmax weights
+        exp_scores = np.exp((fitness_scores - np.max(fitness_scores)) / temperature)
+        weights = exp_scores / np.sum(exp_scores)
+
+        # Sample according to softmax weights
+        selected_idx = np.random.choice(len(candidate_programs), p=weights)
+        return candidate_programs[selected_idx]
 
     def _sample_random_parent(self) -> Program:
         """

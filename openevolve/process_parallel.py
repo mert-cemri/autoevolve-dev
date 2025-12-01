@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openevolve.config import Config
 from openevolve.database import Program, ProgramDatabase
-from openevolve.utils.metrics_utils import safe_numeric_average
+from openevolve.utils.metrics_utils import safe_numeric_average, get_fitness_score
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,18 @@ def _run_iteration_worker(
         # Best programs only (for previous attempts section, focused on top performers)
         best_programs_only = island_programs[: _worker_config.prompt.num_top_programs]
 
-        # Build prompt
+        # Get sibling programs (previous children of this parent) for context
+        sibling_program_ids = db_snapshot.get("sibling_program_ids", [])
+        sibling_programs = [programs[pid].to_dict() for pid in sibling_program_ids if pid in programs]
+
+        # Calculate parent fitness for sibling context
+        feature_dimensions = db_snapshot.get("feature_dimensions", [])
+        parent_fitness = get_fitness_score(parent.metrics, feature_dimensions)
+
+        # Get sampling mode for mode-aware prompts
+        sampling_mode = db_snapshot.get("sampling_mode")
+
+        # Build prompt with sampling_mode for different exploration/exploitation prompts
         prompt = _worker_prompt_sampler.build_prompt(
             current_program=parent.code,
             parent_program=parent.code,
@@ -178,7 +189,10 @@ def _run_iteration_worker(
             evolution_round=iteration,
             diff_based_evolution=_worker_config.diff_based_evolution,
             program_artifacts=parent_artifacts,
-            feature_dimensions=db_snapshot.get("feature_dimensions", []),
+            feature_dimensions=feature_dimensions,
+            sibling_programs=sibling_programs,
+            parent_fitness=parent_fitness,
+            sampling_mode=sampling_mode,  # Pass for mode-aware prompts
         )
 
         iteration_start = time.time()
@@ -700,14 +714,23 @@ class ProcessParallelController:
 
             # Use thread-safe sampling that doesn't modify shared state
             # This fixes the race condition from GitHub issue #246
-            parent, inspirations = self.database.sample_from_island(
+            parent, inspirations, sampling_mode = self.database.sample_from_island(
                 island_id=target_island,
                 num_inspirations=self.config.prompt.num_top_programs
             )
 
+            # Get sibling programs for context (previous children of this parent)
+            sibling_programs = self.database.get_children(parent.id)
+
+            # Check if island is stagnating
+            is_stagnating = self.database.is_island_stagnating(target_island)
+
             # Create database snapshot
             db_snapshot = self._create_database_snapshot()
             db_snapshot["sampling_island"] = target_island  # Mark which island this is for
+            db_snapshot["sampling_mode"] = sampling_mode  # Track sampling mode for debugging
+            db_snapshot["is_stagnating"] = is_stagnating  # Track stagnation state
+            db_snapshot["sibling_program_ids"] = [p.id for p in sibling_programs]  # Sibling context
 
             # Submit to process pool
             future = self.executor.submit(

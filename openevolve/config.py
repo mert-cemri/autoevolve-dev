@@ -263,6 +263,12 @@ class DatabaseConfig:
     adaptive_min_exploration: float = 0.1  # Minimum exploration ratio
     adaptive_max_exploration: float = 0.7  # Maximum exploration ratio
 
+    # Stagnation detection and adaptive exploration parameters
+    exploitation_temperature: float = 1.0  # Softmax temperature for exploitation sampling (higher = more uniform)
+    stagnation_threshold: int = 10  # Iterations without improvement before triggering intervention
+    stagnation_multi_child_count: int = 3  # Number of children to generate when stagnation detected
+    sibling_context_limit: int = 5  # Maximum number of previous siblings to show in prompt
+
     # Feature map dimensions for MAP-Elites
     # Default to complexity and diversity for better exploration
     # CRITICAL: For custom dimensions, evaluators must return RAW VALUES, not bin indices
