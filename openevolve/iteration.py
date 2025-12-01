@@ -60,6 +60,7 @@ async def run_iteration_with_shared_db(
     try:
         # Sample parent and inspirations from database (with sampling mode for mode-aware prompts)
         parent, inspirations, sampling_mode = database.sample_from_island(
+            island_id=database.current_island,
             num_inspirations=config.prompt.num_top_programs
         )
 
@@ -217,6 +218,7 @@ async def run_iteration_multi_child_stagnation(
         # Sample parent and inspirations from database
         # For stagnation breaking, we always use exploration mode
         parent, inspirations, _ = database.sample_from_island(
+            island_id=database.current_island,
             num_inspirations=config.prompt.num_top_programs
         )
         sampling_mode = "exploration"  # Force exploration mode for stagnation breaking

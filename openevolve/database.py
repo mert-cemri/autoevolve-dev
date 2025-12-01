@@ -1696,7 +1696,12 @@ class ProgramDatabase:
 
     def _sample_from_archive_for_island(self, island_id: int) -> Program:
         """
-        Sample a parent from the archive, preferring programs from the specified island
+        Sample a parent from the archive using softmax-weighted fitness sampling,
+        preferring programs from the specified island.
+
+        Uses softmax weighting: P(parent) ∝ exp(fitness / temperature)
+        Higher temperature → more uniform distribution (more exploration)
+        Lower temperature → more greedy selection (more exploitation)
 
         Args:
             island_id: The island to prefer programs from
@@ -1725,13 +1730,28 @@ class ProgramDatabase:
             if self.programs[pid].metadata.get("island") == island_id
         ]
 
-        if archive_programs_in_island:
-            parent_id = random.choice(archive_programs_in_island)
-            return self.programs[parent_id]
-        else:
-            # Fall back to any valid archive program if island has none
-            parent_id = random.choice(valid_archive)
-            return self.programs[parent_id]
+        # Select candidate pool (island archive if available, otherwise full archive)
+        candidate_ids = archive_programs_in_island if archive_programs_in_island else valid_archive
+        candidate_programs = [self.programs[pid] for pid in candidate_ids]
+
+        # Use softmax-weighted sampling based on fitness
+        fitness_scores = np.array([
+            get_fitness_score(p.metrics, self.config.feature_dimensions)
+            for p in candidate_programs
+        ])
+
+        # Softmax with temperature (for numerical stability, subtract max)
+        temperature = self.exploitation_temperature
+        if temperature <= 0:
+            temperature = 1.0  # Prevent division by zero
+
+        # Compute softmax weights
+        exp_scores = np.exp((fitness_scores - np.max(fitness_scores)) / temperature)
+        weights = exp_scores / np.sum(exp_scores)
+
+        # Sample according to softmax weights
+        selected_idx = np.random.choice(len(candidate_programs), p=weights)
+        return candidate_programs[selected_idx]
 
     def _sample_inspirations(self, parent: Program, n: int = 5) -> List[Program]:
         """

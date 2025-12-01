@@ -269,6 +269,12 @@ class DatabaseConfig:
     stagnation_multi_child_count: int = 3  # Number of children to generate when stagnation detected
     sibling_context_limit: int = 5  # Maximum number of previous siblings to show in prompt
 
+    # Paradigm-based stagnation detection (improvement rate based)
+    stagnation_window: int = 5  # Number of iterations to track for improvement rate calculation
+    stagnation_improvement_threshold: float = 0.01  # Minimum improvement rate (1% total over the window period)
+    stagnation_paradigm_samples: int = 3  # Number of paradigm-guided children to generate when stagnant
+    max_error_retries: int = 2  # Maximum retries per iteration when evaluation errors occur
+
     # Feature map dimensions for MAP-Elites
     # Default to complexity and diversity for better exploration
     # CRITICAL: For custom dimensions, evaluators must return RAW VALUES, not bin indices

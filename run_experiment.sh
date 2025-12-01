@@ -5,7 +5,6 @@
 # TASK="algotune/eigenvectors_complex"
 # TASK="algotune/fft_convolution"
 # TASK="signal_processing"  
-TASK="prism"
 CONFIG="config.yaml"
 OUTPUT="vanilla_openai_1_uniform"
 

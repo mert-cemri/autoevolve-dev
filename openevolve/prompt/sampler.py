@@ -65,6 +65,13 @@ class PromptSampler:
         sibling_programs: Optional[List[Dict[str, Any]]] = None,  # Previous children of this parent
         parent_fitness: Optional[float] = None,  # Parent's fitness for sibling context
         sampling_mode: Optional[str] = None,  # Sampling mode for mode-aware prompts
+        # Paradigm-based stagnation parameters
+        is_stagnant: bool = False,
+        best_program_code: Optional[str] = None,
+        best_score: float = 0.0,
+        current_paradigms: Optional[List[Dict[str, Any]]] = None,
+        paradigm_index: int = 0,
+        error_context: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, str]:
         """
@@ -153,9 +160,93 @@ class PromptSampler:
         fitness_score = get_fitness_score(program_metrics, feature_dimensions)
         feature_coords = format_feature_coordinates(program_metrics, feature_dimensions)
 
+        # Build paradigm-based stagnation section if stagnant
+        paradigm_stagnation_section = ""
+        if is_stagnant:
+            # Use LLM-generated paradigms only (no hardcoded fallback)
+            if current_paradigms and len(current_paradigms) > 0:
+                # Use generated paradigm (rotate through them)
+                paradigm = current_paradigms[paradigm_index % len(current_paradigms)]
+                paradigm_stagnation_section = f"""
+## ⚠️ STAGNATION DETECTED: BREAKTHROUGH IDEA REQUIRED
+
+The best program has stalled at score {best_score:.6f}. You MUST implement this breakthrough idea to improve it:
+
+**BREAKTHROUGH IDEA TO IMPLEMENT:**
+{paradigm.get('idea', 'N/A')}
+
+**HOW TO IMPLEMENT IT:**
+{paradigm.get('description', 'N/A')}
+
+**WHAT TO OPTIMIZE:**
+{paradigm.get('what_to_optimize', 'N/A')}
+
+**IMPORTANT CONSIDERATIONS:**
+{paradigm.get('cautions', 'N/A')}
+
+**YOUR TASK:**
+Modify the program below to implement the breakthrough idea above. Your goal is to achieve a score better than {best_score:.6f}.
+
+**CRITICAL:**
+- You MUST implement the breakthrough idea
+- Ensure the paradigm is actually used in your implementation (not just mentioned in comments)
+- Correctness is essential - your implementation must be correct and functional
+- Verify output format matches evaluator requirements
+- Make purposeful changes that implement the idea
+- Test your implementation logic carefully
+
+---
+"""
+            else:
+                # No generated paradigms available yet - just log stagnation
+                # Will use paradigms once LLM generates them
+                paradigm_stagnation_section = f"""
+## ⚠️ STAGNATION DETECTED
+
+The current best program has stalled at score {best_score:.6f}. Breakthrough ideas are being generated.
+
+**OBJECTIVE:** Make your best attempt to develop a different approach that achieves a score better than {best_score:.6f}.
+
+**IMPORTANT:**
+- Correctness is critical - ensure your implementation is correct and functional
+- Make purposeful, well-thought-out changes
+- Avoid random or excessive changes - focus on meaningful improvements
+- Test your logic carefully to ensure it works correctly
+
+---
+
+## Current Best Program (for reference):
+```{language}
+{best_program_code if best_program_code else ''}
+```
+
+---
+"""
+
+        # Add error context section if retrying after error
+        error_section = ""
+        if error_context:
+            error_section = f"""
+## ⚠️ RETRY: Previous Attempt Failed
+
+The previous attempt to generate/modify this program failed with an error. Please fix the issue and generate a corrected version.
+
+**Error Details:**
+{error_context}
+
+**Your Task:**
+- Fix the error in the previous attempt
+- Ensure the code is correct and will execute without errors
+- Maintain the same approach/goal but correct the implementation
+- Verify output format matches evaluator requirements
+
+---
+
+"""
+
         # Format the final user message
         # Note: sibling_context is passed as empty to template, then appended below
-        user_message = user_template.format(
+        user_message = error_section + paradigm_stagnation_section + user_template.format(
             metrics=metrics_str,
             fitness_score=f"{fitness_score:.4f}",
             feature_coords=feature_coords,
