@@ -1,6 +1,7 @@
 results/
 examples/lm_eval/prompts/system_message.txt
 examples/lm_eval/prompts/evaluator_system_message.txt
+examples_ADRS/eplb/expert-load.json
 
 # Python
 __pycache__/
