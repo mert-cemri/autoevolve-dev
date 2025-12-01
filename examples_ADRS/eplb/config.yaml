@@ -1,5 +1,5 @@
 # Configuration for function minimization example
-max_iterations: 1000
+max_iterations: 100
 checkpoint_interval: 10
 log_level: "INFO"
 

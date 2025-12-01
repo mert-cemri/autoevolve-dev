@@ -6,7 +6,7 @@ language: python
 max_code_length: 10000
 
 # Evolution settings
-max_iterations: 300
+max_iterations: 100
 checkpoint_interval: 10
 diff_based_evolution: false  # Start with full rewrites for simplicity
 
