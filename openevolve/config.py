@@ -269,6 +269,10 @@ class DatabaseConfig:
     stagnation_multi_child_count: int = 3  # Number of children to generate when stagnation detected
     sibling_context_limit: int = 5  # Maximum number of previous siblings to show in prompt
 
+    # Improvement-rate based stagnation detection
+    stagnation_window: int = 5  # Number of iterations to track for improvement rate calculation
+    stagnation_improvement_threshold: float = 0.01  # Minimum improvement rate (1% total over the window period)
+
     # Feature map dimensions for MAP-Elites
     # Default to complexity and diversity for better exploration
     # CRITICAL: For custom dimensions, evaluators must return RAW VALUES, not bin indices

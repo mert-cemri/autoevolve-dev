@@ -14,7 +14,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 # Default values
-OUTPUT_DIR="${SCRIPT_DIR}/output_adaptive_exploration_full_v2"
+OUTPUT_DIR="${SCRIPT_DIR}/output_merged_v01_$(date +%Y%m%d_%H%M%S)"
 ITERATIONS=100
 CHECKPOINT=""
 
