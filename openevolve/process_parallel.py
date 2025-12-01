@@ -856,7 +856,8 @@ class ProcessParallelController:
                 # Show successful approaches first
                 successful_types = [at for at, group in approach_groups.items() if group['success']]
                 if successful_types:
-                    previously_tried_ideas.append("### Successful Approach Types (BUILD ON THESE):")
+                    previously_tried_ideas.append("### Successful Approach Types (LEARN FROM THESE):")
+                    previously_tried_ideas.append("**When an approach succeeds, identify the underlying principle that made it work,don't just add complexity.**")
                     for approach_type in successful_types:
                         group = approach_groups[approach_type]
                         previously_tried_ideas.append(f"**{approach_type}:**")
