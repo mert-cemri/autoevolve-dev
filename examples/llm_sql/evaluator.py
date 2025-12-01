@@ -144,7 +144,7 @@ def evaluate(program_path):
                 "runs_successfully": 0.0,
                 "error": "No datasets were processed successfully",
             }
-        
+
         if failed_files > 0:
             return {
                 "combined_score": 0.0,
