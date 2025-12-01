@@ -21,8 +21,24 @@ database:
   feature_dimensions:  # MUST be a list, not an integer
     - "score"
     - "complexity"
+  # Adaptive exploration settings
+  use_adaptive_search: true
+  adaptive_window_size: 20
+  adaptive_min_exploration: 0.1
+  adaptive_max_exploration: 0.7
 
-# Evaluation settings
+  # Softmax sampling for exploitation
+  exploitation_temperature: 1.0  # Controls sharpness of softmax (lower = more greedy)
+
+  # Stagnation detection and multi-child generation
+  stagnation_threshold: 10  # Iterations without improvement to trigger stagnation
+  stagnation_multi_child_count: 3  # Number of diverse children to generate on stagnation
+
+  # Sibling context for prompts
+  sibling_context_limit: 5  # Number of previous children to show in prompt
+
+
+
 evaluator:
   timeout: 360
   max_retries: 3
