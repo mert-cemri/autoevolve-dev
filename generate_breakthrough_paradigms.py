@@ -27,7 +27,7 @@ async def generate_paradigms(
     initial_program_path: Optional[str] = None,
     api_key: str = None,
     api_base: str = "https://api.openai.com/v1",
-    model: str = "gpt-4o-mini",
+    model: str = "gpt-5-mini",
     temperature: float = 0.5,
     output_path: Optional[str] = None,
     best_program_code: Optional[str] = None,
@@ -104,6 +104,8 @@ async def generate_paradigms(
 
 **CRITICAL REQUIREMENT:** Your new ideas must use DIFFERENT libraries, functions, or techniques than the failed attempts listed above. If an idea uses the same core library/function as a failed attempt, it is NOT acceptable - suggest something genuinely different instead.
 
+**STRICT PROHIBITION:** Do NOT keep suggesting approaches that has already failed. If a library or approach like numpy.argsort has failed many (like 3+) times, do NOT suggest numpy.argsort, numpy.argpartition, or any argsort variant. If scipy.optimize.linprog failed 2+ times, do NOT suggest scipy.optimize.linprog or any linear programming approach. If scipy.optimize.minimize failed 2+ times, do NOT suggest any continuous optimization approach. Learn from failures - they indicate fundamental mismatches.
+
 **Learning from Failures - Understand Root Causes:**
 When a technique fails badly (score decreased significantly), understand WHY before suggesting alternatives:
 - **Fundamental mismatch:** Wrong problem type (e.g., continuous optimizer on discrete problem, optimization on repair problem) → avoid that entire class of approaches
@@ -128,7 +130,14 @@ When a technique fails badly (score decreased significantly), understand WHY bef
 {program_code if program_code else "N/A"}
 ```
 
-IMPORTANT: The program above is the CURRENT program that needs to be improved. Analyze it carefully and suggest breakthrough ideas to improve it.
+**CRITICAL: ANALYZE THE CURRENT PROGRAM FIRST**
+Before suggesting new ideas, carefully analyze the Current Program above:
+- What algorithm/approach does it use? (This is what's WORKING - score {best_score:.6f})
+- What are its strengths? (Why does it achieve this score?)
+- What are its weaknesses? (What limits further improvement?)
+- How can you improve it? (How to beat it?)
+
+**IMPORTANT:** The program above is the CURRENT program that needs to be improved. Start by understanding what works, then suggest breakthrough ideas that build on or improve it.
 
 {previously_tried_section}
 ## CRITICAL: BEFORE GENERATING IDEAS, YOU MUST COMPLETE THIS ANALYSIS
@@ -147,6 +156,8 @@ Read the Problem Objective section carefully to understand:
 - What are the outputs? (what should the solution produce)
 - What needs to be improved or optimized? (what variables/decisions affect the goal)
 - What constraints exist? (what conditions must be satisfied)
+
+**CRITICAL:** Also analyze the Current Program section NOW - understand what algorithm it uses and why it achieves score {best_score:.6f}. This is your starting point.
 
 Understand the task first. Then analyze how it's evaluated.
 
@@ -330,6 +341,11 @@ Return a JSON array. Each idea should have:
 
 Complete ALL analysis steps (Steps 0-6), review proven techniques above, follow guidance, ensure diversity, and generate ideas that match the problem structure. Return ONLY the JSON array, no other text."""
 
+    # Ensure we're using OpenAI API (not Gemini) - always use OpenAI for this script
+    if "generativelanguage.googleapis.com" in api_base:
+        print("WARNING: Detected Gemini API base URL. Switching to OpenAI API base URL.")
+        api_base = "https://api.openai.com/v1"
+    
     # Initialize OpenAI client
     # Increased timeout for GPT-5 models with thinking tokens (can take 10+ minutes)
     client = openai.OpenAI(
@@ -459,8 +475,8 @@ def main():
     parser.add_argument(
         "--model",
         type=str,
-        default="gpt-4o-mini",
-        help="Model name (default: gpt-4o-mini)"
+        default="gpt-5-mini",
+        help="Model name (default: gpt-5-mini)"
     )
     parser.add_argument(
         "--output",
@@ -486,11 +502,14 @@ def main():
         print(f"ERROR: Evaluator file not found: {evaluator_path}")
         sys.exit(1)
     
-    # Get API key
-    api_key = args.api_key or os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("ERROR: API key required. Set --api-key or OPENAI_API_KEY env var")
-        sys.exit(1)
+    # Get API key - hardcoded OpenAI API key (can be overridden via --api-key or OPENAI_API_KEY env var)
+    api_key = args.api_key or os.getenv("OPENAI_API_KEY") or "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"
+    
+    # Ensure we're using OpenAI API base URL (not Gemini)
+    api_base = args.api_base or "https://api.openai.com/v1"
+    if "generativelanguage.googleapis.com" in api_base:
+        print("WARNING: Detected Gemini API base URL. Switching to OpenAI API base URL.")
+        api_base = "https://api.openai.com/v1"
     
     # Run async function
     asyncio.run(generate_paradigms(

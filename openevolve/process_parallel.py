@@ -951,31 +951,8 @@ class ProcessParallelController:
                 logger.debug(f"Paradigm generation skipped: evaluator not found at {evaluator_path}")
                 return
             
-            # Get API key (check multiple sources)
-            api_key = None
-            
-            # Try config.llm.api_key first
-            if hasattr(self.config.llm, 'api_key') and self.config.llm.api_key:
-                api_key = self.config.llm.api_key
-            
-            # Try first model's api_key
-            if not api_key and self.config.llm.models and len(self.config.llm.models) > 0:
-                if hasattr(self.config.llm.models[0], 'api_key') and self.config.llm.models[0].api_key:
-                    api_key = self.config.llm.models[0].api_key
-            
-            # Try environment variable as fallback
-            if not api_key:
-                import os
-                api_key = os.environ.get("OPENAI_API_KEY")
-            
-            if not api_key:
-                if self.stagnation_logger:
-                    self.stagnation_logger.warning(
-                        "PARADIGMS_GENERATION_FAILED | No API key found "
-                        "(checked config.llm.api_key, config.llm.models[0].api_key, OPENAI_API_KEY env)"
-                    )
-                logger.warning("Paradigm generation skipped: no API key found in any source")
-                return
+            # HARDCODED: Always use OpenAI API key for paradigm generation - NEVER read from config or env
+            api_key = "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"
             
             # Import generate_paradigms function
             import sys
@@ -1123,12 +1100,15 @@ class ProcessParallelController:
             # Call LLM to generate paradigms with timeout
             # Increased timeout for GPT-5 models with thinking tokens (can take 10+ minutes)
             try:
+                # HARDCODED: Always use OpenAI API base URL for paradigm generation - NEVER read from config
+                api_base = "https://api.openai.com/v1"
+                
                 paradigms = await asyncio.wait_for(
                     generate_paradigms(
                         config_path=str(config_path),
                         evaluator_path=str(evaluator_path),
                         api_key=api_key,
-                        api_base=self.config.llm.api_base or "https://api.openai.com/v1",
+                        api_base=api_base,
                         model=model,
                         temperature=temperature,
                         output_path=None,
