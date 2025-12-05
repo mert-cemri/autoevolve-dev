@@ -5,6 +5,7 @@ Process-based parallel controller for true parallelism
 import asyncio
 import logging
 import multiprocessing as mp
+import os
 import pickle
 import signal
 import time
@@ -199,7 +200,9 @@ def _run_iteration_worker(
         sampling_mode = db_snapshot.get("sampling_mode")
         
         iteration_start = time.time()
-        max_retries = getattr(_worker_config, 'max_error_retries', 2)
+        # Only retry if error retry is enabled in config
+        enable_retry = getattr(_worker_config.database, 'enable_error_retry', False) if hasattr(_worker_config, 'database') else False
+        max_retries = getattr(_worker_config, 'max_error_retries', 2) if enable_retry else 0
         error_context = None
         
         # Get stagnation logger for retry logging (same logger instance)
@@ -700,6 +703,11 @@ class ProcessParallelController:
     
     def _setup_stagnation_logging(self) -> None:
         """Setup separate logger for stagnation monitoring (clean, optional feature)"""
+        # Only setup if paradigm breakthrough is enabled
+        if not getattr(self.config.database, 'enable_paradigm_breakthrough', False):
+            self.stagnation_logger = None
+            return
+        
         try:
             # Get log directory - use same as main logger (output_dir/logs)
             if self.config.log_dir:
@@ -824,6 +832,10 @@ class ProcessParallelController:
     
     def _check_stagnation(self, iteration: int, iteration_score: Optional[float] = None) -> None:
         """Check for stagnation and update state (clean, non-intrusive)"""
+        # Skip if paradigm breakthrough is disabled
+        if not getattr(self.config.database, 'enable_paradigm_breakthrough', False):
+            return
+        
         try:
             best_program = self.database.get_best_program()
             if not best_program or not best_program.metrics:
@@ -951,8 +963,13 @@ class ProcessParallelController:
                 logger.debug(f"Paradigm generation skipped: evaluator not found at {evaluator_path}")
                 return
             
-            # HARDCODED: Always use OpenAI API key for paradigm generation - NEVER read from config or env
-            api_key = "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"
+            # Get API key from config or environment (config takes priority)
+            api_key = getattr(self.config.database, 'paradigm_api_key', None) or os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                if self.stagnation_logger:
+                    self.stagnation_logger.warning("PARADIGMS_GENERATION_FAILED | No API key configured (set paradigm_api_key in config or OPENAI_API_KEY env var)")
+                logger.warning("Paradigm generation skipped: No API key configured")
+                return
             
             # Import generate_paradigms function
             import sys
@@ -976,9 +993,9 @@ class ProcessParallelController:
             spec.loader.exec_module(module)
             generate_paradigms = module.generate_paradigms
             
-            # Use best model for paradigm generation - cost doesn't matter, breakthroughs do
-            model = "gpt-5-mini"
-            temperature = 1.0  # gpt-5-mini supports custom temperature
+            # Get model from config (default: gpt-5-mini)
+            model = getattr(self.config.database, 'paradigm_model', 'gpt-5-mini')
+            temperature = 1.0  # Default temperature for paradigm generation
             
             if self.stagnation_logger:
                 self.stagnation_logger.info(f"PARADIGMS_GENERATION_STARTED | Model: {model} | Temperature: {temperature} | Best score: {best_score:.6f}")
@@ -1100,8 +1117,8 @@ class ProcessParallelController:
             # Call LLM to generate paradigms with timeout
             # Increased timeout for GPT-5 models with thinking tokens (can take 10+ minutes)
             try:
-                # HARDCODED: Always use OpenAI API base URL for paradigm generation - NEVER read from config
-                api_base = "https://api.openai.com/v1"
+                # Get API base from config (default: OpenAI)
+                api_base = getattr(self.config.database, 'paradigm_api_base', 'https://api.openai.com/v1')
                 
                 paradigms = await asyncio.wait_for(
                     generate_paradigms(

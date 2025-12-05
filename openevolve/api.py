@@ -183,13 +183,13 @@ async def _run_evolution_async(
             for temp_file in temp_files:
                 try:
                     os.unlink(temp_file)
-                except:
+                except OSError:
                     pass
             if temp_dir and os.path.exists(temp_dir):
                 import shutil
                 try:
                     shutil.rmtree(temp_dir)
-                except:
+                except OSError:
                     pass
 
 

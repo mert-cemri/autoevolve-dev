@@ -28,6 +28,55 @@ Multiple example configurations for different scenarios:
 
 Includes guidelines for choosing parameters based on your problem characteristics.
 
+## 🚀 AutoEvolve Advanced Features
+
+> **AutoEvolve** is a [Sky Computing Lab, UC Berkeley](https://sky.cs.berkeley.edu/) research project that extends OpenEvolve with advanced adaptive mechanisms. The core insight: LLM-driven evolution can achieve breakthrough performance when guided by **stagnation-aware paradigm generation** and **failure-informed search adaptation**.
+
+All advanced features are **disabled by default**. Add these to your config to enable:
+
+### Quick Start: Enable All Features
+
+```yaml
+database:
+  # === PARADIGM BREAKTHROUGH ===
+  # Auto-generates breakthrough ideas when evolution stagnates
+  enable_paradigm_breakthrough: true
+  stagnation_window: 5
+  stagnation_improvement_threshold: 0.01
+  stagnation_paradigm_samples: 3
+  paradigm_model: "gpt-5-mini"
+
+  # === ERROR RETRY ===
+  # Retries failed generations/evaluations with error context
+  enable_error_retry: true
+  max_error_retries: 2
+
+  # === ADAPTIVE SEARCH ===
+  # Dynamically adjusts exploration/exploitation ratio
+  use_adaptive_search: true
+  adaptive_window_size: 20
+  adaptive_min_exploration: 0.1
+  adaptive_max_exploration: 0.7
+
+  # === SOFTMAX EXPLOITATION ===
+  exploitation_temperature: 1.0
+
+  # === STAGNATION MULTI-CHILD ===
+  stagnation_threshold: 10
+  stagnation_multi_child_count: 3
+  sibling_context_limit: 5
+```
+
+### Feature Summary
+
+| Feature | Enable With | What It Does |
+|---------|-------------|--------------|
+| Paradigm Breakthrough | `enable_paradigm_breakthrough: true` | LLM generates breakthrough ideas on stagnation |
+| Error Retry | `enable_error_retry: true` | Auto-retry failed generations (2 retries = 3 attempts) |
+| Adaptive Search | `use_adaptive_search: true` | Dynamic exploration/exploitation ratio |
+
+---
+
 ## Island-Based Evolution Parameters
 
 The key new parameters for proper evolutionary diversity are:

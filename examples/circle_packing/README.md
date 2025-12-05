@@ -205,7 +205,24 @@ The evolution process demonstrated several interesting patterns:
 
 4. **Code Complexity Evolution**: As the solutions improved, the code grew in complexity, adopting more sophisticated mathematical techniques.
 
-## Running the Example
+## Quick Start
+
+Run a quick test with all AutoEvolve features enabled:
+
+```bash
+# From the repository root
+./run_circle_packing.sh
+```
+
+This uses `config.yaml` which has all AutoEvolve advanced features enabled:
+- **Paradigm Breakthrough**: Automatically generates breakthrough ideas when evolution stagnates
+- **Error Retry**: Retries failed generations/evaluations
+- **Adaptive Search**: Dynamically adjusts exploration/exploitation ratio
+- **Multi-Island Evolution**: 4 islands with diverse seed programs
+
+Output will be saved to `examples/circle_packing/output/` (gitignored).
+
+## Running the Example (Manual)
 
 To reproduce our results:
 

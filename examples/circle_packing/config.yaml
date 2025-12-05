@@ -54,6 +54,21 @@ database:
   # Sibling context for prompts
   sibling_context_limit: 5  # Number of previous children to show in prompt
 
+  # ============================================
+  # AutoEvolve Advanced Features (Sky Lab UC Berkeley)
+  # ============================================
+  
+  # Paradigm Breakthrough: Triggers LLM-based breakthrough idea generation when evolution stagnates
+  enable_paradigm_breakthrough: true  # Enable breakthrough paradigm generation
+  stagnation_window: 5                # Iterations to track for improvement rate
+  stagnation_improvement_threshold: 0.01  # Minimum 1% improvement required over window
+  paradigm_model: "gpt-5-mini"        # Model for generating breakthrough ideas
+  # paradigm_api_key: uses OPENAI_API_KEY env var by default
+  
+  # Error Retry: Automatically retries failed generations/evaluations
+  enable_error_retry: true            # Enable automatic error retry
+  max_error_retries: 2                # Max retries per iteration (total 3 attempts)
+
 # Evaluator configuration
 evaluator:
   timeout: 60

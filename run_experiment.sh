@@ -1,12 +1,18 @@
 #!/bin/bash
 
+# Ensure OPENAI_API_KEY is set
+if [ -z "$OPENAI_API_KEY" ]; then
+    echo "ERROR: OPENAI_API_KEY environment variable is not set"
+    exit 1
+fi
+
 # === EDIT THESE ===
 # TASK="circle_packing"
 # TASK="algotune/eigenvectors_complex"
 # TASK="algotune/fft_convolution"
 # TASK="signal_processing"  
 CONFIG="config.yaml"
-OUTPUT="vanilla_openai_1_uniform"
+OUTPUT="output"  # Evolution output folder
 
 # === RUN ===
 BASE="$(cd "$(dirname "$0")" && pwd)"

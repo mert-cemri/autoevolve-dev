@@ -41,6 +41,15 @@ examples/*/output/
 openevolve_output*/
 *.log
 
+# Run artifacts (evolution outputs)
+**/output/
+**/run_[0-9]*/
+**/breakthrough_paradigms*/
+**/stagnation_breakthrough*/
+**/logs/
+**/checkpoints/
+**/best/
+
 # Test cache
 .pytest_cache/
 .coverage
@@ -53,3 +62,6 @@ htmlcov/
 # For SR
 secrets.yaml
 problems
+
+# NFS temp files
+.nfs*
