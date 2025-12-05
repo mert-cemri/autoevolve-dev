@@ -222,6 +222,14 @@ This uses `config.yaml` which has all AutoEvolve advanced features enabled:
 
 Output will be saved to `examples/circle_packing/output/` (gitignored).
 
+### Sample Run Output
+
+See [`sample_output/`](sample_output/) for a real run example:
+- **`logs/openevolve_*.log`** - Main evolution log showing island seeding, iterations, improvements
+- **`logs/stagnation_monitor.log`** - Stagnation detection and paradigm breakthrough triggers
+- **`best/best_program.py`** - Final evolved program
+- **`best/best_program_info.json`** - Final score and metadata
+
 ## Running the Example (Manual)
 
 To reproduce our results:

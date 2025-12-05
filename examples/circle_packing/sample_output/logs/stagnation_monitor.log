@@ -1,0 +1,495 @@
+2025-12-04 22:05:01 | INIT | Stagnation monitoring initialized | Window: 5 | Threshold: 1.00%
+2025-12-04 22:07:55 | CHECK | Iteration 3 | Best score: 0.849758 | Iteration score: 0.733126 | History: [0.849758] | Building history (1/5)
+2025-12-04 22:08:16 | CHECK | Iteration 1 | Best score: 0.849758 | Iteration score: 0.728653 | History: [0.849758, 0.849758] | Building history (2/5)
+2025-12-04 22:08:20 | CHECK | Iteration 4 | Best score: 0.849758 | Iteration score: 0.335200 | History: [0.849758, 0.849758, 0.849758] | Building history (3/5)
+2025-12-04 22:10:14 | CHECK | Iteration 7 | Best score: 0.925604 | Iteration score: 0.925604 | History: [0.849758, 0.849758, 0.849758, 0.925604] | Building history (4/5)
+2025-12-04 22:12:11 | CHECK | Iteration 2 | Best score: 0.964486 | Iteration score: 0.964486 | History: [0.849758, 0.849758, 0.849758, 0.925604, 0.964486] | Improvement rate: 13.50% | Stagnant: False
+2025-12-04 22:13:13 | CHECK | Iteration 6 | Best score: 0.964486 | Iteration score: 0.931798 | History: [0.849758, 0.849758, 0.925604, 0.964486, 0.964486] | Improvement rate: 13.50% | Stagnant: False
+2025-12-04 22:14:09 | CHECK | Iteration 8 | Best score: 0.964486 | Iteration score: 0.000000 | History: [0.849758, 0.925604, 0.964486, 0.964486, 0.964486] | Improvement rate: 13.50% | Stagnant: False
+2025-12-04 22:14:24 | CHECK | Iteration 5 | Best score: 0.964486 | Iteration score: 0.834877 | History: [0.925604, 0.964486, 0.964486, 0.964486, 0.964486] | Improvement rate: 4.20% | Stagnant: False
+2025-12-04 22:15:02 | CHECK | Iteration 9 | Best score: 0.964486 | Iteration score: 0.721609 | History: [0.964486, 0.964486, 0.964486, 0.964486, 0.964486] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:15:02 | STAGNATION DETECTED | Iteration 9 | Best score: 0.964486
+2025-12-04 22:15:02 | PARADIGMS_GENERATION_STARTED | Iteration: 9 | Best score: 0.964486
+2025-12-04 22:15:02 | STAGNATION_STATE_CHANGED | Iteration 9 | Was stagnant: False → Now stagnant: True
+2025-12-04 22:15:02 | PARADIGMS_GENERATION_STARTED | Model: gpt-5-mini | Temperature: 1.0 | Best score: 0.964486
+2025-12-04 22:15:56 | PARADIGMS_GENERATED | Count: 3 | Best score: 0.964486
+2025-12-04 22:15:56 | 
+2025-12-04 22:15:56 | PARADIGM_1_FULL:
+2025-12-04 22:15:56 |   Idea: scipy.optimize.minimize
+2025-12-04 22:15:56 |   Description: Formulate the entire packing as a single constrained continuous optimization and solve it with scipy.optimize.minimize (SLSQP). Variables: flatten [x0,y0,r0, x1,y1,r1, ..., x25,y25,r25] (length 78). Objective: maximize sum(r_i) -> implement as minimize negative sum(-sum(r)). Constraints (inequalities): for every circle i: x_i - r_i >= 0, x_i + r_i <= 1, y_i - r_i >= 0, y_i + r_i <= 1. For every pair i<j: sqrt((x_i-x_j)^2+(y_i-y_j)^2) - (r_i + r_j) >= 0. Also add r_i >= 0 via bounds. Implementation notes: build constraint functions as list of dicts with 'type': 'ineq' returning the left-hand expressions; set bounds for x,y in [0,1] and r in [0,1]. Use the current program's grid+interstitial as a feasible initial guess (centers and radii). Use method='SLSQP', options={'maxiter':1000,'ftol':1e-9}. To avoid numerical borderline failures with the evaluator tolerance, include a small safety margin epsilon (e.g. subtract 1e-9 from RHS in constraints) or enforce constraints with inequality functions that return value -1e-9. After minimization, round/clip radii to >=0 and clip centers to [0,1]. This approach optimizes all variables jointly and can exceed the handcrafted grid packing because SLSQP will exploit small continuous shifts (offsets, slightly varied radii) to increase total radius sum. Use scipy.optimize.minimize directly (one call) and return the resulting centers and radii. This targets the primary metric (sum of radii) directly.
+2025-12-04 22:15:56 |   What to optimize: Maximize the sum of radii (primary evaluator metric). Ensure solution validity (non-overlap and inside unit square) to get validity=1.0 so combined_score = sum/target.
+2025-12-04 22:15:56 |   Cautions: SLSQP is sensitive to infeasible initial points; therefore start from the valid grid solution already used by the current program. Provide tight but feasible nonlinear inequality functions and consider small safety epsilon (1e-9) to avoid tiny violations. The solver can be slow; use the 600s timeout budget but limit iterations if necessary. Ensure outputs are numpy arrays of shapes (26,2) and (26,) and that reported sum matches computed sum within 1e-6.
+2025-12-04 22:15:56 | 
+2025-12-04 22:15:56 | 
+2025-12-04 22:15:56 | PARADIGM_2_FULL:
+2025-12-04 22:15:56 |   Idea: numpy.linspace
+2025-12-04 22:15:56 |   Description: Construct an improved explicit (no non-linear solver) constructor by generating a hexagonal (triangular) lattice inside the unit square, parameterized by a single spacing s and a 2D offset (ox,oy). Do a 1D sweep over spacing s using numpy.linspace to find the best packing density and offset grid placement that fits exactly 26 circles with maximal total radii after local radius maximization. Implementation steps: (1) pick a range for s (e.g. 0.06..0.22) and sample ~200 values with numpy.linspace. (2) For each s, generate hex lattice points: base vectors v1=(s,0), v2=(s/2, s*sqrt(3)/2), tile with integer indices and shift by offsets ox,oy (try a few small offsets like {0, s/4, s/2} or shift to center the lattice). (3) Keep only points strictly inside the unit square. If more than 26 points, choose the best 26 by maximizing per-circle border-bound radii (or by selecting central points). (4) For the selected 26 centers compute maximal feasible radii using the compute_max_radii pairwise clipping routine (vectorized). (5) Track the spacing s and offset that gives the largest sum of radii and return those centers/radii. Because this is a single-parameter sweep (numpy.linspace) with deterministic post-processing, it is a pure constructor and exploits the known densest local geometry (hex lattice) while allowing edge trimming and offsets to mitigate edge effects. It is fast (pure numpy loops) and robust.
+2025-12-04 22:15:56 |   What to optimize: Maximize sum of radii by tuning a single geometric parameter (spacing s) plus a small set of offsets; this targets the sum metric while staying deterministic and returning valid packings.
+2025-12-04 22:15:56 |   Cautions: When selecting 26 centers from a larger lattice, prefer points with largest border bound (central ones) to avoid tiny radii on edges. Use compute_max_radii with several passes to ensure no pairwise overlaps; enforce a tiny safety margin (1e-9) when computing allowed distances to guard numerical tolerance. Keep the number of sampled s values moderate (100–400) to stay fast and deterministic. Ensure consistent tie-breaking so output is deterministic.
+2025-12-04 22:15:56 | 
+2025-12-04 22:15:56 | 
+2025-12-04 22:15:56 | PARADIGM_3_FULL:
+2025-12-04 22:15:56 |   Idea: scipy.spatial.cKDTree.query
+2025-12-04 22:15:56 |   Description: Use a fast geometric greedy inflation algorithm that relies on nearest-neighbor distance queries via scipy.spatial.cKDTree.query. Construct an improved initial set of 26 centers (e.g., offset 5x5 grid + two interstitials, or a small perturbed hex-lattice truncated to 26). Then compute radii by iteratively inflating circles in a prioritized order: at each pass build a cKDTree on current centers, for each circle compute distance to nearest neighbor using cKDTree.query and border distance, and set r_i = min(border_bound_i, 0.5 * (nearest_dist - neighbor_r)), or more robustly r_i = min(border_bound_i, min_{j != i}(dist(i,j) - r_j)). Iterate several sweeps until radii converge (change < 1e-9) or for a fixed small number of iterations (5–20). To break ties and improve sum, order inflation by descending border_bound or descending current tentative radius so edge/corner circles inflate first, then internal ones. cKDTree.query provides O(n log n) nearest neighbor queries ensuring the procedure stays fast while allowing more flexible center placements (perturb centers slightly to create better clearance). This is a constructive, deterministic method that typically improves over naive uniform radius assignment because it permits differential radii and local adjustments.
+2025-12-04 22:15:56 |   What to optimize: Maximize sum of radii by local greedy inflation and iterative correction. This improves space utilization by letting some circles grow more and shrinking others only as needed, targeting the evaluator's primary metric.
+2025-12-04 22:15:56 |   Cautions: The iterative scheme must ensure no overlaps at the end; use multiple passes and enforce radii >= 0. Use a tiny safety margin (1e-9) when computing allowed distances so the evaluator's 1e-6 tolerance is respected. When computing neighbor-based caps, ensure you account for neighbor radii that will also change (iterate to convergence). Use cKDTree.query(k=2) to get true nearest neighbor ignoring self. Ensure centers are not coincident (handle zero-distance by zeroing one radius). Return numpy arrays with correct shapes and reported sum.
+2025-12-04 22:15:56 | 
+2025-12-04 22:15:56 | CHECK | Iteration 11 | Best score: 0.964486 | Iteration score: 0.755072 | History: [0.964486, 0.964486, 0.964486, 0.964486, 0.964486] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:15:56 | PARADIGM_SUBMITTED | Iteration 18 | Paradigm 1/3 | Usage: 1/6 | Idea: scipy.optimize.minimize
+2025-12-04 22:18:02 | CHECK | Iteration 10 | Best score: 0.964486 | Iteration score: 0.824969 | History: [0.964486, 0.964486, 0.964486, 0.964486, 0.964486] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:18:02 | PARADIGM_SUBMITTED | Iteration 19 | Paradigm 2/3 | Usage: 2/6 | Idea: numpy.linspace
+2025-12-04 22:20:00 | CHECK | Iteration 14 | Best score: 0.964486 | Iteration score: 0.931799 | History: [0.964486, 0.964486, 0.964486, 0.964486, 0.964486] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:20:00 | PARADIGM_SUBMITTED | Iteration 20 | Paradigm 3/3 | Usage: 3/6 | Idea: scipy.spatial.cKDTree.query
+2025-12-04 22:20:24 | CHECK | Iteration 12 | Best score: 0.964486 | Iteration score: 0.948767 | History: [0.964486, 0.964486, 0.964486, 0.964486, 0.964486] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:20:24 | PARADIGM_SUBMITTED | Iteration 21 | Paradigm 1/3 | Usage: 4/6 | Idea: scipy.optimize.minimize
+2025-12-04 22:21:20 | CHECK | Iteration 15 | Best score: 0.964486 | Iteration score: 0.000000 | History: [0.964486, 0.964486, 0.964486, 0.964486, 0.964486] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:21:20 | PARADIGM_SUBMITTED | Iteration 22 | Paradigm 2/3 | Usage: 5/6 | Idea: numpy.linspace
+2025-12-04 22:22:54 | PARADIGM_COMPLETED | Iteration 18 | Program 91af2439-8567-4e0b-911a-e1dc322d0dba | Iteration score: 0.990325 | Best score: 0.990325 | Paradigm idea: scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: success
+2025-12-04 22:22:54 | CHECK | Iteration 18 | Best score: 0.990325 | Iteration score: 0.990325 | History: [0.964486, 0.964486, 0.964486, 0.964486, 0.990325] | Improvement rate: 2.68% | Stagnant: False
+2025-12-04 22:22:54 | PARADIGMS_CLEARED | Iteration: 18 | Reason: Stagnation cleared | Paradigms cleared: 3
+2025-12-04 22:22:54 | STAGNATION CLEARED | Iteration 18 | Best score: 0.990325
+2025-12-04 22:22:54 | STAGNATION_STATE_CHANGED | Iteration 18 | Was stagnant: True → Now stagnant: False
+2025-12-04 22:23:03 | CHECK | Iteration 17 | Best score: 0.990325 | Iteration score: 0.840865 | History: [0.964486, 0.964486, 0.964486, 0.990325, 0.990325] | Improvement rate: 2.68% | Stagnant: False
+2025-12-04 22:23:56 | PARADIGM_COMPLETED | Iteration 19 | Program 1aea6005-3a6d-48dc-a7b5-3cbf5737b921 | Iteration score: 0.876711 | Best score: 0.990325 | Paradigm idea: numpy.linspace | Approach type: numpy.linspace | Status: failed
+2025-12-04 22:23:56 | CHECK | Iteration 19 | Best score: 0.990325 | Iteration score: 0.876711 | History: [0.964486, 0.964486, 0.990325, 0.990325, 0.990325] | Improvement rate: 2.68% | Stagnant: False
+2025-12-04 22:25:12 | PARADIGM_COMPLETED | Iteration 21 | Program b3457f6e-1c18-46c4-802d-97c33934e7fe | Iteration score: 0.990325 | Best score: 0.990325 | Paradigm idea: scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: success
+2025-12-04 22:25:12 | CHECK | Iteration 21 | Best score: 0.990325 | Iteration score: 0.990325 | History: [0.964486, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 2.68% | Stagnant: False
+2025-12-04 22:25:43 | CHECK | Iteration 13 | Best score: 0.990325 | Iteration score: 0.964486 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:25:43 | STAGNATION DETECTED | Iteration 13 | Best score: 0.990325
+2025-12-04 22:25:43 | PARADIGMS_GENERATION_STARTED | Iteration: 13 | Best score: 0.990325
+2025-12-04 22:25:43 | STAGNATION_STATE_CHANGED | Iteration 13 | Was stagnant: False → Now stagnant: True
+2025-12-04 22:25:43 | PARADIGMS_GENERATION_STARTED | Model: gpt-5-mini | Temperature: 1.0 | Best score: 0.990325
+2025-12-04 22:25:43 | PREVIOUSLY_TRIED_FEEDBACK | Feedback being passed to LLM:
+2025-12-04 22:25:43 |   ## CRITICAL: Previously Tried Ideas - ANALYZE THIS FIRST
+2025-12-04 22:25:43 |   
+2025-12-04 22:25:43 |   **IMPORTANT:** Ideas are grouped by approach type. Review what was tried and what happened.
+2025-12-04 22:25:43 |   
+2025-12-04 22:25:43 |   ### Successful Approach Types (LEARN FROM THESE):
+2025-12-04 22:25:43 |   **When an approach succeeds, identify the underlying principle that made it work, don't just add complexity.**
+2025-12-04 22:25:43 |   **scipy.optimize.minimize:**
+2025-12-04 22:25:43 |     ✅ scipy.optimize.minimize | Score: 0.964486 → 0.990325 (+2.68%)
+2025-12-04 22:25:43 |     ✅ scipy.optimize.minimize | Score: 0.964486 → 0.990325 (+2.68%)
+2025-12-04 22:25:43 |   
+2025-12-04 22:25:43 |   ### Previously Tried Approaches (What Happened):
+2025-12-04 22:25:43 |   **numpy.linspace:**
+2025-12-04 22:25:43 |     numpy.linspace | Score: 0.964486 → 0.876711 (-9.10%)
+2025-12-04 22:25:43 |   
+2025-12-04 22:25:43 |   
+2025-12-04 22:26:46 | PARADIGMS_GENERATED | Count: 3 | Best score: 0.990325
+2025-12-04 22:26:46 | 
+2025-12-04 22:26:46 | PARADIGM_1_FULL:
+2025-12-04 22:26:46 |   Idea: scipy.optimize.minimize
+2025-12-04 22:26:46 |   Description: Summary / analysis (Steps 0-6): The current program uses a joint SLSQP call to optimize 78 continuous variables (26*(x,y,r)), seeded from a symmetric 5x5 grid + one interstitial. Strengths: produces a feasible packing, enforces constraints, and benefits from a deterministic feasible seed. Weaknesses: very high-dimensional nonconvex problem, many pairwise distance constraints (O(n^2)=325), and a symmetric seed that encourages suboptimal regularity and local minima; the objective and constraints are nondifferentiable at nearest-neighbor switch points which hampers gradient-based optimizers. Evaluator requires a single deterministic constructor returning centers, radii, and sum. Improvement principle: reduce problem dimensionality by parametrically imposing a near-optimal hexagonal structure and optimize a small number of transformation parameters instead of every center and radius. Implementation (actionable): 1) Create a moderately dense canonical hexagonal lattice of candidate points covering a bounding box larger than [0,1] (e.g., spacing 0.02–0.05 so many candidates exist). 2) Parameterize a 2D affine transform of that lattice with a low-dimensional vector p = [scale s, rotation theta, translate tx, ty, maybe anisotropic scale sx, sy (optional)]. 3) For a given p compute transformed candidate centers C(p) and discard centers outside [0,1]. 4) For each candidate compute its feasible radius r_i(p) = min(distance to square border, half distance to nearest other transformed candidate) using a fast KD-tree (cKDTree.query). 5) Select the top-26 candidates by r_i (ties broken deterministically). 6) Objective(p) = - sum_{selected i} r_i(p). 7) Optimize p using scipy.optimize.minimize (method='SLSQP' or 'L-BFGS-B') with modest bounds: s in [0.4,2.0], theta in [-pi/6,pi/6], tx,ty in [-0.2,0.2] (translation relative to unit square). This is still one minimize() call that optimizes a small number of variables (4–6), makes the search landscape smoother, leverages the known optimality of hexagonal packing, and dramatically reduces local minima. Practical tips: generate lattice once, vectorize KD-tree queries, compute objective deterministically, and return centers and radii for the selected 26. What_to_optimize: maximize sum of selected radii (equivalently minimize negative sum) as computed from transformed hex lattice. Cautions: objective is piecewise (nearest-neighbor index changes) and not globally differentiable — SLSQP may still work given low dimension; use finite ftol and reasonable maxiter. Ensure deterministic selection (stable tie-breaking) so run is reproducible for evaluator. approach_type: "scipy.optimize.minimize".
+2025-12-04 22:26:46 |   What to optimize: Sum of radii of the 26 selected circles obtained from a transformed hex lattice (i.e., maximize sum_{i in selected} r_i(p)).
+2025-12-04 22:26:46 |   Cautions: You must compute radii from distances to other candidate points and borders inside the objective (no multi-stage external tuning). Keep parameter dimension small (4–6) so minimize() is effective. Use deterministic top-26 selection; handle nearest-neighbor index switches robustly (vectorize KDTree queries). Watch non-differentiability; reduce optimizer tolerance but avoid multi-stage restarts (single deterministic call).
+2025-12-04 22:26:46 | 
+2025-12-04 22:26:46 | 
+2025-12-04 22:26:46 | PARADIGM_2_FULL:
+2025-12-04 22:26:46 |   Idea: scipy.spatial.cKDTree.query
+2025-12-04 22:26:46 |   Description: Greedy dense-sampling constructive packing using a dense hexagonal candidate set and fast nearest-neighbor updates. Rationale: instead of solving 78 continuous variables, sample a dense set of candidate centers placed on a hex grid inside the square (spacing small enough to get many candidate locations). Use greedy selection that repeatedly picks the candidate with the current largest feasible radius and then removes/updates neighbors’ feasible radii. Implementation (actionable): 1) Build dense hex-grid candidates (e.g., spacing 0.02–0.04) inside [0,1]. 2) Compute initial distances-to-border for each candidate. 3) Maintain chosen set S initially empty. 4) Use a cKDTree on the chosen set (empty first) and on remaining candidates to compute pairwise distances efficiently. For each candidate, current feasible radius = min(distance to border, min_{s in S} dist(candidate,s) / 2). Initially dist to S is infinite so radius = distance-to-border. 5) Greedy loop: pick candidate with largest feasible radius (use numpy.argmax or numpy.argpartition), add it to S, then update feasible radii of remaining candidates using cKDTree.query (only need distances to newly-chosen center to update). Repeat until |S|=26. 6) After selection compute exact radii and final validation. Advantages: focuses on discrete placement, exploits spatial locality with cKDTree.query, and can find non-regular arrangements (edge-adapted). This is deterministic if candidate grid and tie-breaking are deterministic. What_to_optimize: directly maximizes the sum of selected radii via greedy selection among many candidates. Cautions: candidate density trades off quality vs runtime (too coarse misses good placements; too dense slows updates). Use vectorized cKDTree.query calls and incremental updates: when a new center is chosen, query distances from that center to all remaining candidates to update their min-dist-to-chosen. Ensure numeric tolerances enforce non-overlap by computing radii as min(distance-to-border, min-dist-to-chosen/2). Return the final centers as the selected candidate coordinates and radii as computed. approach_type: "scipy.spatial.cKDTree.query".
+2025-12-04 22:26:46 |   What to optimize: Greedy maximization of sum-of-radii by selecting 26 candidates from a dense hexagonal grid; each selection maximizes local feasible radius (computed via cKDTree queries).
+2025-12-04 22:26:46 |   Cautions: This is an iterative greedy algorithm but uses a single core library function (cKDTree.query) for all heavy computations. Keep the process deterministic (fixed grid, deterministic tie-breaking) so evaluator sees a single result. Candidate spacing should be tuned (0.02–0.04) to balance quality and speed; update only distances to newly chosen center to avoid full recomputes.
+2025-12-04 22:26:46 | 
+2025-12-04 22:26:46 | 
+2025-12-04 22:26:46 | PARADIGM_3_FULL:
+2025-12-04 22:26:46 |   Idea: scipy.spatial.Voronoi
+2025-12-04 22:26:46 |   Description: Voronoi-based maximal-inscribed-circle constructor: leverage Voronoi vertices and bounded cell inradii as candidate circle centers. Rationale: maximal empty-circle centers are located at Voronoi vertices (or on boundary intersections). Procedure (actionable): 1) Seed an initial set of generating points across the square — use a modest set combining a hex-grid and a few extra points near the borders (so Voronoi cells capture boundary shapes). 2) Compute the (unbounded) Voronoi diagram using scipy.spatial.Voronoi. 3) Convert the Voronoi tessellation to a bounded diagram clipped to the unit square: compute finite polygons for each region by intersecting rays/edges with the square and include Voronoi vertices inside the square and intersection points with square edges. 4) For each (bounded) Voronoi cell compute the incenter candidates: Voronoi vertices inside the cell and its cell centroid; compute the inradius for each candidate as distance to the cell boundary and square border (equivalently distance to nearest seed or to square border). 5) Collect all such candidate centers (Voronoi vertices and boundary intersection points) and their inradii. 6) Greedily select up to 26 non-overlapping circles from these candidates, preferring larger inradii first and removing candidates that would overlap already chosen circles (simple greedy conflict removal). 7) Return the selected centers and their inradii as radii. Why it helps: Voronoi vertices are natural maximal-empty-circle centers and can expose large circle placements near corners and edges that a global unconstrained optimizer may miss. What_to_optimize: the selection maximizes the sum of chosen inradii by choosing large, non-overlapping Voronoi-based candidates. Cautions: scipy.spatial.Voronoi returns unbounded regions—implement robust clipping to the unit square and compute finite polygons (use line intersection calculations). The quality depends on the initial seeding of generating points (use a hex grid plus strategic extra seeds near edges/corners). Break ties deterministically and ensure final packing satisfies evaluator overlap and border checks. approach_type: "scipy.spatial.Voronoi".
+2025-12-04 22:26:46 |   What to optimize: Sum of radii by selecting 26 largest non-overlapping maximal-inscribed circles suggested by Voronoi vertices and boundary intersection points.
+2025-12-04 22:26:46 |   Cautions: Careful implementation required to clip unbounded Voronoi regions to the unit square and to compute polygon boundaries robustly. Use deterministic seeding and greedy conflict resolution so the result is reproducible and validates under the evaluator's strict overlap/border checks.
+2025-12-04 22:26:46 | 
+2025-12-04 22:26:46 | CHECK | Iteration 16 | Best score: 0.990325 | Iteration score: 0.935669 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:26:46 | PARADIGM_SUBMITTED | Iteration 28 | Paradigm 1/3 | Usage: 1/6 | Idea: scipy.optimize.minimize
+2025-12-04 22:26:56 | PARADIGM_COMPLETED | Iteration 22 | Program 3412053d-e924-480d-a04d-dcfc8321d536 | Iteration score: 0.964486 | Best score: 0.990325 | Paradigm idea: numpy.linspace | Approach type: numpy.linspace | Status: unclear
+2025-12-04 22:26:56 | CHECK | Iteration 22 | Best score: 0.990325 | Iteration score: 0.964486 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:26:56 | PARADIGM_SUBMITTED | Iteration 29 | Paradigm 2/3 | Usage: 2/6 | Idea: scipy.spatial.cKDTree.query
+2025-12-04 22:28:54 | CHECK | Iteration 25 | Best score: 0.990325 | Iteration score: 0.990325 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:28:54 | PARADIGM_SUBMITTED | Iteration 30 | Paradigm 3/3 | Usage: 3/6 | Idea: scipy.spatial.Voronoi
+2025-12-04 22:29:11 | PARADIGM_COMPLETED | Iteration 20 | Program 87298863-01b8-4b1b-ba58-a2a6e5a5fb87 | Iteration score: 0.838729 | Best score: 0.990325 | Paradigm idea: scipy.spatial.cKDTree.query | Approach type: scipy.spatial.cKDTree.query | Status: failed
+2025-12-04 22:29:11 | CHECK | Iteration 20 | Best score: 0.990325 | Iteration score: 0.838729 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:29:11 | PARADIGM_SUBMITTED | Iteration 31 | Paradigm 1/3 | Usage: 4/6 | Idea: scipy.optimize.minimize
+2025-12-04 22:30:30 | CHECK | Iteration 24 | Best score: 0.990325 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:30:30 | PARADIGM_SUBMITTED | Iteration 32 | Paradigm 2/3 | Usage: 5/6 | Idea: scipy.spatial.cKDTree.query
+2025-12-04 22:30:55 | CHECK | Iteration 23 | Best score: 0.990325 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.990325] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:30:55 | PARADIGM_SUBMITTED | Iteration 33 | Paradigm 3/3 | Usage: 6/6 | Idea: scipy.spatial.Voronoi
+2025-12-04 22:31:27 | CHECK | Iteration 27 | Best score: 0.992512 | Iteration score: 0.992512 | History: [0.990325, 0.990325, 0.990325, 0.990325, 0.992512] | Improvement rate: 0.22% | Stagnant: True
+2025-12-04 22:31:27 | PARADIGMS_CLEARED | Iteration: 27 | Used 6 times | Max usage: 6 | Paradigms cleared: 3
+2025-12-04 22:31:27 | PARADIGM_CLEARED | Iteration: 27 | Paradigm 1/3 | Idea: scipy.optimize.minimize
+2025-12-04 22:31:27 | PARADIGM_CLEARED | Iteration: 27 | Paradigm 2/3 | Idea: scipy.spatial.cKDTree.query
+2025-12-04 22:31:27 | PARADIGM_CLEARED | Iteration: 27 | Paradigm 3/3 | Idea: scipy.spatial.Voronoi
+2025-12-04 22:31:27 | STAGNATION_HISTORY_RESET | Iteration: 27 | History cleared for fresh stagnation check
+2025-12-04 22:31:27 | STAGNATION_STATE_CHANGED | Iteration: 27 | Was stagnant: True → Now stagnant: False | Reason: Paradigms usage limit reached
+2025-12-04 22:32:40 | PARADIGM_COMPLETED | Iteration 28 | Program 21d79d8c-bb3a-412d-b2e1-a530963efa4e | Iteration score: 0.527349 | Best score: 0.992512 | Paradigm idea: scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: failed
+2025-12-04 22:32:40 | CHECK | Iteration 28 | Best score: 0.992512 | Iteration score: 0.527349 | History: [0.992512] | Building history (1/5)
+2025-12-04 22:32:51 | PARADIGM_COMPLETED | Iteration 29 | Program 41ec8409-ec73-4189-99f9-7d4bffe9ab6e | Iteration score: 0.111683 | Best score: 0.992512 | Paradigm idea: scipy.spatial.cKDTree.query | Approach type: scipy.spatial.cKDTree.query | Status: failed
+2025-12-04 22:32:51 | CHECK | Iteration 29 | Best score: 0.992512 | Iteration score: 0.111683 | History: [0.992512, 0.992512] | Building history (2/5)
+2025-12-04 22:33:31 | CHECK | Iteration 26 | Best score: 0.992512 | Iteration score: 0.000000 | History: [0.992512, 0.992512, 0.992512] | Building history (3/5)
+2025-12-04 22:34:31 | PARADIGM_COMPLETED | Iteration 31 | Program a9504e1e-6df2-4783-8044-6e3f23d8a182 | Iteration score: 0.941526 | Best score: 0.992512 | Paradigm idea: scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: failed
+2025-12-04 22:34:31 | CHECK | Iteration 31 | Best score: 0.992512 | Iteration score: 0.941526 | History: [0.992512, 0.992512, 0.992512, 0.992512] | Building history (4/5)
+2025-12-04 22:35:20 | PARADIGM_COMPLETED | Iteration 32 | Program ecfa69de-10df-4ed5-a977-f89c6a3192fb | Iteration score: 0.795348 | Best score: 0.992512 | Paradigm idea: scipy.spatial.cKDTree.query | Approach type: scipy.spatial.cKDTree.query | Status: failed
+2025-12-04 22:35:20 | CHECK | Iteration 32 | Best score: 0.992512 | Iteration score: 0.795348 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:35:20 | STAGNATION DETECTED | Iteration 32 | Best score: 0.992512
+2025-12-04 22:35:20 | PARADIGMS_GENERATION_STARTED | Iteration: 32 | Best score: 0.992512
+2025-12-04 22:35:20 | STAGNATION_STATE_CHANGED | Iteration 32 | Was stagnant: False → Now stagnant: True
+2025-12-04 22:35:20 | PARADIGMS_GENERATION_STARTED | Model: gpt-5-mini | Temperature: 1.0 | Best score: 0.992512
+2025-12-04 22:35:20 | PREVIOUSLY_TRIED_FEEDBACK | Feedback being passed to LLM:
+2025-12-04 22:35:20 |   ## CRITICAL: Previously Tried Ideas - ANALYZE THIS FIRST
+2025-12-04 22:35:20 |   
+2025-12-04 22:35:20 |   **IMPORTANT:** Ideas are grouped by approach type. Review what was tried and what happened.
+2025-12-04 22:35:20 |   
+2025-12-04 22:35:20 |   ### Successful Approach Types (LEARN FROM THESE):
+2025-12-04 22:35:20 |   **When an approach succeeds, identify the underlying principle that made it work, don't just add complexity.**
+2025-12-04 22:35:20 |   **scipy.optimize.minimize:**
+2025-12-04 22:35:20 |     ✅ scipy.optimize.minimize | Score: 0.964486 → 0.990325 (+2.68%)
+2025-12-04 22:35:20 |     ✅ scipy.optimize.minimize | Score: 0.964486 → 0.990325 (+2.68%)
+2025-12-04 22:35:20 |   
+2025-12-04 22:35:20 |   ### Previously Tried Approaches (What Happened):
+2025-12-04 22:35:20 |   **scipy.optimize.minimize:**
+2025-12-04 22:35:20 |     scipy.optimize.minimize | Score: 0.990325 → 0.527349 (-46.75%)
+2025-12-04 22:35:20 |     scipy.optimize.minimize | Score: 0.990325 → 0.941526 (-4.93%)
+2025-12-04 22:35:20 |   **numpy.linspace:**
+2025-12-04 22:35:20 |     numpy.linspace | Score: 0.964486 → 0.876711 (-9.10%)
+2025-12-04 22:35:20 |   **scipy.spatial.cKDTree.query:**
+2025-12-04 22:35:20 |     scipy.spatial.cKDTree.query | Score: 0.964486 → 0.838729 (-13.04%)
+2025-12-04 22:35:20 |     scipy.spatial.cKDTree.query | Score: 0.990325 → 0.111683 (-88.72%)
+2025-12-04 22:35:20 |     scipy.spatial.cKDTree.query | Score: 0.990325 → 0.795348 (-19.69%)
+2025-12-04 22:35:20 |   
+2025-12-04 22:35:20 |   ### Unclear Results:
+2025-12-04 22:35:20 |     ➡️  [numpy.linspace] numpy.linspace | Score: 0.964486 → 0.964486 (+0.00%)
+2025-12-04 22:35:20 |   
+2025-12-04 22:35:20 |   
+2025-12-04 22:36:09 | PARADIGMS_GENERATED | Count: 3 | Best score: 0.992512
+2025-12-04 22:36:09 | 
+2025-12-04 22:36:09 | PARADIGM_1_FULL:
+2025-12-04 22:36:09 |   Idea: Parametric hex-lattice template optimization via scipy.optimize.minimize
+2025-12-04 22:36:09 |   Description: Replace per-circle continuous optimization with a low-dimensional parametric model of a hexagonal/laminar packing and optimize those parameters directly with scipy.optimize.minimize (SLSQP or L-BFGS-B). Build a 26-point pattern generator that takes a small parameter vector p = (spacing_s, vertical_scale, rotation_angle, x_offset, y_offset) and deterministically returns 26 centers (no discrete choices). For a given p compute radii analytically as r_i = min(distance_to_border(center_i), 0.5 * min_j dist(center_i, center_j)). Use a smooth surrogate for the min (log-sum-exp with small tau) only inside the objective if needed for numerics, or keep the exact min and rely on SLSQP (it handles nonsmoothness tolerably in practice for few parameters). The objective to maximize is sum_i r_i (minimization of negative sum). Constrain p with simple bounds (spacing>0, offsets in [0,1], rotation in [0,pi/3]). This reduces dimensionality dramatically (5 variables vs. 78) so global structure is explored more effectively and avoids many poor local minima that per-center SLSQP finds.
+2025-12-04 22:36:09 |   What to optimize: Maximize total radii (sum_i r_i) by optimizing 5 continuous template parameters that control lattice spacing, anisotropy, rotation and offset; radii are computed deterministically from centers.
+2025-12-04 22:36:09 |   Cautions: Carefully initialize spacing so points stay inside the unit square; enforce bounds for rotation and spacing to avoid degenerate overlaps. If using the smooth min (log-sum-exp), pick tau small (e.g. 1e-4) to approximate min but keep gradients stable. Evaluate gradient numerically if analytic gradient is hard; the low variable count keeps numeric-grad cost tiny. Ensure final radii are re-computed with exact min and run a final tiny repair to clip for floating precision before returning.
+2025-12-04 22:36:09 | 
+2025-12-04 22:36:09 | 
+2025-12-04 22:36:09 | PARADIGM_2_FULL:
+2025-12-04 22:36:09 |   Idea: Deterministic parameter sweep of rotated/offset hex and staggered-row templates + exact radii via linear programming (scipy.optimize.linprog)
+2025-12-04 22:36:09 |   Description: Do a deterministic grid search (coarse-to-fine) over a small parameter space of template families (rotation angle, uniform spacing, horizontal offset, vertical offset, small anisotropy). For each parameter tuple generate exactly 26 centers (no randomness) using hex/staggered-row patterns. For each fixed center set solve a linear program to maximize sum(r) subject to linear constraints r_i + r_j <= d_ij and r_i <= border_dist_i; this LP is canonical and returns the optimal radii for that center configuration. Use scipy.optimize.linprog (method='highs') to solve this quickly for thousands of deterministic templates; keep the best solution by sum of radii. Implement the template sweep vectorized in numpy and prune parameter combinations early when border distances indicate impossibility (filter by min border_dist estimates).
+2025-12-04 22:36:09 |   What to optimize: Maximize sum of radii by searching the template parameter space deterministically, and for each center set solve an exact linear program for radii to get the true achievable sum (this avoids greedy suboptimal radii).
+2025-12-04 22:36:09 |   Cautions: Make sure d_ij (pairwise distances) are computed with adequate numerical precision and set LP bounds r_i >= 0 and r_i <= border_dist_i. The number of pair constraints is O(n^2)=325 for n=26; this is small and linprog with 'highs' handles it fast. Ensure results are validated (no overlaps) and that templates are generated to keep centers strictly inside the unit square before LP. Keep the sweep deterministic and compact (coarse grid then refine around best) to avoid timeouts.
+2025-12-04 22:36:09 | 
+2025-12-04 22:36:09 | 
+2025-12-04 22:36:09 | PARADIGM_3_FULL:
+2025-12-04 22:36:09 |   Idea: Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spatial.Voronoi
+2025-12-04 22:36:09 |   Description: Use a deterministic Lloyd-like relaxation tailored for maximizing inscribed circle radii: start from several structured initial layouts (staggered rows, slightly perturbed grids) and iterate a deterministic relaxation that alternates between (a) computing the Voronoi diagram of the current centers clipped to the unit square (scipy.spatial.Voronoi or custom clipping), (b) set each circle's candidate radius to the inradius of its clipped Voronoi cell (distance from site to cell boundary or to square boundary), and (c) move each center toward the incenter of its clipped cell (or centroid) by a fixed fraction (e.g. 0.5) to avoid jumps. Repeat a fixed small number of iterations (10–50). At the end compute final radii as the exact min(border, 0.5*nearest_neighbor). This deterministic CVT-style method encourages centers to sit near largest empty regions and often produces globally better structured packings than per-circle local relaxations.
+2025-12-04 22:36:09 |   What to optimize: Indirectly maximize sum of radii by improving Voronoi cell shapes (inradius of each cell correlates with maximal circle radius); the algorithm optimizes center locations so Voronoi inradii increase overall.
+2025-12-04 22:36:09 |   Cautions: scipy.spatial.Voronoi produces unbounded regions — clip/compute polygon intersection with unit square robustly (use half-space intersections per site or custom clipping). Compute cell inradius robustly using polygon-edge distances. Keep deterministic step sizes and iteration counts to guarantee reproducibility. This is not a black-box multi-stage optimizer but a single deterministic relaxation pipeline; after convergence run a final feasibility repair (tiny radius shrink) to meet evaluator tolerances.
+2025-12-04 22:36:09 | 
+2025-12-04 22:36:09 | CHECK | Iteration 34 | Best score: 0.992512 | Iteration score: 0.819195 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:36:09 | PARADIGM_SUBMITTED | Iteration 40 | Paradigm 1/3 | Usage: 1/6 | Idea: Parametric hex-lattice template optimization via scipy.optimize.minimize
+2025-12-04 22:36:21 | CHECK | Iteration 35 | Best score: 0.992512 | Iteration score: 0.935669 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:36:21 | PARADIGM_SUBMITTED | Iteration 41 | Paradigm 2/3 | Usage: 2/6 | Idea: Deterministic parameter sweep of rotated/offset hex and staggered-row templates 
+2025-12-04 22:39:54 | PARADIGM_SUBMITTED | Iteration 42 | Paradigm 3/3 | Usage: 3/6 | Idea: Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spati
+2025-12-04 22:40:53 | CHECK | Iteration 36 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:40:53 | PARADIGM_SUBMITTED | Iteration 43 | Paradigm 1/3 | Usage: 4/6 | Idea: Parametric hex-lattice template optimization via scipy.optimize.minimize
+2025-12-04 22:41:07 | PARADIGM_SUBMITTED | Iteration 44 | Paradigm 2/3 | Usage: 5/6 | Idea: Deterministic parameter sweep of rotated/offset hex and staggered-row templates 
+2025-12-04 22:43:01 | PARADIGM_COMPLETED | Iteration 40 | Program 2ebbda21-96a6-438e-93e4-72b7fd515feb | Iteration score: 0.833313 | Best score: 0.992512 | Paradigm idea: Parametric hex-lattice template optimization via scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: failed
+2025-12-04 22:43:01 | CHECK | Iteration 40 | Best score: 0.992512 | Iteration score: 0.833313 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:43:01 | PARADIGM_SUBMITTED | Iteration 45 | Paradigm 3/3 | Usage: 6/6 | Idea: Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spati
+2025-12-04 22:43:45 | CHECK | Iteration 39 | Best score: 0.992512 | Iteration score: 0.836903 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:43:45 | PARADIGMS_CLEARED | Iteration: 39 | Used 6 times | Max usage: 6 | Paradigms cleared: 3
+2025-12-04 22:43:45 | PARADIGM_CLEARED | Iteration: 39 | Paradigm 1/3 | Idea: Parametric hex-lattice template optimization via scipy.optimize.minimize
+2025-12-04 22:43:45 | PARADIGM_CLEARED | Iteration: 39 | Paradigm 2/3 | Idea: Deterministic parameter sweep of rotated/offset hex and staggered-row templates 
+2025-12-04 22:43:45 | PARADIGM_CLEARED | Iteration: 39 | Paradigm 3/3 | Idea: Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spati
+2025-12-04 22:43:45 | STAGNATION_HISTORY_RESET | Iteration: 39 | History cleared for fresh stagnation check
+2025-12-04 22:43:45 | STAGNATION_STATE_CHANGED | Iteration: 39 | Was stagnant: True → Now stagnant: False | Reason: Paradigms usage limit reached
+2025-12-04 22:47:56 | CHECK | Iteration 38 | Best score: 0.992512 | Iteration score: 0.935669 | History: [0.992512] | Building history (1/5)
+2025-12-04 22:48:10 | CHECK | Iteration 37 | Best score: 0.992512 | History: [0.992512, 0.992512] | Building history (2/5)
+2025-12-04 22:53:18 | PARADIGM_COMPLETED | Iteration 43 | Program 22cac8f3-b642-4033-82da-c7aeaf2d6d12 | Iteration score: 0.850790 | Best score: 0.992512 | Paradigm idea: Parametric hex-lattice template optimization via scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: failed
+2025-12-04 22:53:18 | CHECK | Iteration 43 | Best score: 0.992512 | Iteration score: 0.850790 | History: [0.992512, 0.992512, 0.992512] | Building history (3/5)
+2025-12-04 22:55:58 | PARADIGM_COMPLETED | Iteration 45 | Program 6ea727a2-0562-4d90-af63-b5112fea154e | Iteration score: 0.936819 | Best score: 0.992512 | Paradigm idea: Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spati | Approach type: scipy.spatial.Voronoi | Status: failed
+2025-12-04 22:55:58 | CHECK | Iteration 45 | Best score: 0.992512 | Iteration score: 0.936819 | History: [0.992512, 0.992512, 0.992512, 0.992512] | Building history (4/5)
+2025-12-04 22:56:36 | CHECK | Iteration 46 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 22:56:36 | STAGNATION DETECTED | Iteration 46 | Best score: 0.992512
+2025-12-04 22:56:36 | PARADIGMS_GENERATION_STARTED | Iteration: 46 | Best score: 0.992512
+2025-12-04 22:56:36 | PARADIGMS_GENERATION_STARTED | Model: gpt-5-mini | Temperature: 1.0 | Best score: 0.992512
+2025-12-04 22:56:36 | PREVIOUSLY_TRIED_FEEDBACK | Feedback being passed to LLM:
+2025-12-04 22:56:36 |   ## CRITICAL: Previously Tried Ideas - ANALYZE THIS FIRST
+2025-12-04 22:56:36 |   
+2025-12-04 22:56:36 |   **IMPORTANT:** Ideas are grouped by approach type. Review what was tried and what happened.
+2025-12-04 22:56:36 |   
+2025-12-04 22:56:36 |   ### Successful Approach Types (LEARN FROM THESE):
+2025-12-04 22:56:36 |   **When an approach succeeds, identify the underlying principle that made it work, don't just add complexity.**
+2025-12-04 22:56:36 |   **scipy.optimize.minimize:**
+2025-12-04 22:56:36 |     ✅ scipy.optimize.minimize | Score: 0.964486 → 0.990325 (+2.68%)
+2025-12-04 22:56:36 |   
+2025-12-04 22:56:36 |   ### Previously Tried Approaches (What Happened):
+2025-12-04 22:56:36 |   **scipy.optimize.minimize:**
+2025-12-04 22:56:36 |     scipy.optimize.minimize | Score: 0.990325 → 0.527349 (-46.75%)
+2025-12-04 22:56:36 |     scipy.optimize.minimize | Score: 0.990325 → 0.941526 (-4.93%)
+2025-12-04 22:56:36 |     Parametric hex-lattice template optimization via scipy.optimize.minimize | Score: 0.992512 → 0.833313 (-16.04%)
+2025-12-04 22:56:36 |     Parametric hex-lattice template optimization via scipy.optimize.minimize | Score: 0.992512 → 0.850790 (-14.28%)
+2025-12-04 22:56:36 |   **scipy.spatial.cKDTree.query:**
+2025-12-04 22:56:36 |     scipy.spatial.cKDTree.query | Score: 0.964486 → 0.838729 (-13.04%)
+2025-12-04 22:56:36 |     scipy.spatial.cKDTree.query | Score: 0.990325 → 0.111683 (-88.72%)
+2025-12-04 22:56:36 |     scipy.spatial.cKDTree.query | Score: 0.990325 → 0.795348 (-19.69%)
+2025-12-04 22:56:36 |   **scipy.spatial.Voronoi:**
+2025-12-04 22:56:36 |     Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spatial.Voronoi | Score: 0.992512 → 0.936819 (-5.61%)
+2025-12-04 22:56:36 |   
+2025-12-04 22:56:36 |   ### Unclear Results:
+2025-12-04 22:56:36 |     ➡️  [numpy.linspace] numpy.linspace | Score: 0.964486 → 0.964486 (+0.00%)
+2025-12-04 22:56:36 |   
+2025-12-04 22:56:36 |   
+2025-12-04 22:57:23 | PARADIGMS_GENERATED | Count: 3 | Best score: 0.992512
+2025-12-04 22:57:23 | 
+2025-12-04 22:57:23 | PARADIGM_1_FULL:
+2025-12-04 22:57:23 |   Idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize.minimize)
+2025-12-04 22:57:23 |   Description: The current program already uses scipy.optimize.minimize (SLSQP) and gets close to optimal. One limiting factor is the huge number of pairwise inequality constraints (n*(n-1)/2 = 325 for n=26) which makes the optimizer conservative and slow to find tightly packed contacts. Replace the full-pair constraint set with a deterministic k-nearest-neighbor constraint set computed via scipy.spatial.cKDTree.query (k=6 or 8). Build the constraint function exactly as now (border inequalities + pairwise inequalities) but only include pairs that appear in each center's k nearest neighbors (symmetrized). Keep analytic gradient (jac) as in the current implementation to help SLSQP. Use scipy.optimize.minimize with method='SLSQP', options like {'maxiter':3000,'ftol':1e-12,'eps':1e-12}. After solve, run the same strict-feasibility repair. Because fewer but relevant constraints are enforced, the optimizer can make larger coordinated adjustments and produce more saturated contacts (higher sum of radii).
+2025-12-04 22:57:23 |   What to optimize: Increase sum_radii (primary metric from evaluator) by enabling tighter local contacts and faster convergence; reduce optimizer conservatism from excessive inactive constraints that block growth.
+2025-12-04 22:57:23 |   Cautions: Prune only deterministically (no randomness) using scipy.spatial.cKDTree.query. Use symmetrized neighbor pairs (if j is in i's neighbors or vice versa include pair). Ensure you still check full pairwise feasibility and call final repair to remove any overlaps outside the k-NN set. Choose k >= 6 (a hex packing has up to 6 neighbors) — too small k can miss real contacts; too large k reintroduces original issue. Keep numeric eps handling and bounds to ensure centers remain inside [0,1].
+2025-12-04 22:57:23 | 
+2025-12-04 22:57:23 | 
+2025-12-04 22:57:23 | PARADIGM_2_FULL:
+2025-12-04 22:57:23 |   Idea: Directly solve a saturated-contact nonlinear system using scipy.optimize.root (contact-graph equality solver)
+2025-12-04 22:57:23 |   Description: Rather than maximizing radii with inequality constraints, enforce a high-quality contact graph as equalities and solve the resulting nonlinear system with scipy.optimize.root. Start from a deterministic hex-like template (current hex_layered_26) and pick a plausible contact graph G (edges between geometrically close pairs from the template, symmetrized, prioritizing local triangular neighbors). Form equations: for every chosen edge (i,j) enforce sqrt((xi-xj)^2+(yi-yj)^2) - (ri + rj) = 0 (touching); for border-touching circles optionally enforce xi - ri = 0 or yi - ri = 0 (or use inequalities converted to equalities by selecting which circles should touch a border). To remove rigid motion/scale degeneracy, fix 3 degrees of freedom (e.g., fix 2 coordinates of one center and fix another center's y or fix the sum of all radii to a target scale variable and add an equation selecting its maximum via normalization). Use scipy.optimize.root(method='hybr' or 'lm') to solve the system for (x,y,r) simultaneously. The result is a saturated arrangement with many exact contacts, which often yields a higher total radius sum than conservative inequality-based optimization.
+2025-12-04 22:57:23 |   What to optimize: Maximize packing tightness by enforcing many contacts as equalities so the solution sits on the boundary of the feasible set (higher radii), directly increasing the sum_radii metric.
+2025-12-04 22:57:23 |   Cautions: This approach is sensitive to the chosen contact graph and initial guess: build the graph deterministically from the template (e.g., include all pairs within a threshold distance and then prune to a triangulation-like neighborhood). Make sure the system is neither under- nor over-determined; enforce exactly the right number of equations minus rigid-motion fixes. Use small numerical tolerances and after a successful root-solve run the _final_repair to ensure strict numeric feasibility inside the evaluator eps. If root fails, fall back deterministically to the original SLSQP seed — do not introduce randomness.
+2025-12-04 22:57:23 | 
+2025-12-04 22:57:23 | 
+2025-12-04 22:57:23 | PARADIGM_3_FULL:
+2025-12-04 22:57:23 |   Idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to produce centers with radii=inradius
+2025-12-04 22:57:23 |   Description: Use a deterministic centroidal Voronoi approach: initialize 26 sites from the hex_layered_26 template, then perform a fixed, deterministic number (e.g., 30) of Lloyd-like iterations where each iteration computes the Voronoi tessellation via scipy.spatial.Voronoi, clips Voronoi cells to the unit square, computes cell centroids (or constrained centroids), and moves sites to centroids. After each iteration set radii to the inradius of the clipped Voronoi cell (distance from site to the clipped polygon edges) — this gives a feasible radius by construction. Keep the entire process deterministic (no randomness). Finally, optionally run a single scipy.optimize.minimize refine step but only optimizing radii (not centers) under pairwise and border inequalities to slightly enlarge radii without moving centers. The Voronoi inradius approach tends to maximize local clearance and produces nicely distributed circles that exploit space near the borders better than uniform grids.
+2025-12-04 22:57:23 |   What to optimize: Produce a high baseline feasible configuration with large local clearance (maximize sum_radii indirectly by making each circle the largest that fits its Voronoi cell), improving evaluator sum_radii and robustness.
+2025-12-04 22:57:23 |   Cautions: scipy.spatial.Voronoi requires careful clipping for infinite regions and needs robust polygon clipping against unit-square; implement deterministic clipping and centroid computations using numpy.linalg routines. Ensure output shapes are exactly (26,2) and (26,) and re-check full pairwise non-overlap; if tiny overlaps appear due to numeric issues, run _final_repair. Use a fixed number of Lloyd iterations (deterministic) and deterministic tie-breaking for Voronoi vertex ordering to avoid non-determinism across platforms.
+2025-12-04 22:57:23 | 
+2025-12-04 23:00:23 | CHECK | Iteration 50 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:00:23 | PARADIGM_SUBMITTED | Iteration 55 | Paradigm 1/3 | Usage: 1/6 | Idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize
+2025-12-04 23:06:13 | CHECK | Iteration 47 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:06:13 | PARADIGM_SUBMITTED | Iteration 56 | Paradigm 2/3 | Usage: 2/6 | Idea: Directly solve a saturated-contact nonlinear system using scipy.optimize.root (c
+2025-12-04 23:08:45 | CHECK | Iteration 51 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:08:45 | PARADIGM_SUBMITTED | Iteration 57 | Paradigm 3/3 | Usage: 3/6 | Idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr
+2025-12-04 23:10:16 | CHECK | Iteration 52 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:10:16 | PARADIGM_SUBMITTED | Iteration 58 | Paradigm 1/3 | Usage: 4/6 | Idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize
+2025-12-04 23:11:13 | CHECK | Iteration 49 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:11:13 | PARADIGM_SUBMITTED | Iteration 59 | Paradigm 2/3 | Usage: 5/6 | Idea: Directly solve a saturated-contact nonlinear system using scipy.optimize.root (c
+2025-12-04 23:11:48 | CHECK | Iteration 54 | Best score: 0.992512 | Iteration score: 0.921181 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:11:48 | PARADIGM_SUBMITTED | Iteration 60 | Paradigm 3/3 | Usage: 6/6 | Idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr
+2025-12-04 23:14:01 | CHECK | Iteration 53 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:14:01 | PARADIGM_SUBMITTED | Iteration 61 | Paradigm 1/3 | Usage: 7/6 | Idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize
+2025-12-04 23:16:12 | PARADIGM_SUBMITTED | Iteration 62 | Paradigm 2/3 | Usage: 8/6 | Idea: Directly solve a saturated-contact nonlinear system using scipy.optimize.root (c
+2025-12-04 23:19:03 | PARADIGM_SUBMITTED | Iteration 63 | Paradigm 3/3 | Usage: 9/6 | Idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr
+2025-12-04 23:19:23 | CHECK | Iteration 48 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:19:23 | PARADIGM_SUBMITTED | Iteration 64 | Paradigm 1/3 | Usage: 10/6 | Idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize
+2025-12-04 23:20:01 | PARADIGM_SUBMITTED | Iteration 65 | Paradigm 2/3 | Usage: 11/6 | Idea: Directly solve a saturated-contact nonlinear system using scipy.optimize.root (c
+2025-12-04 23:21:25 | PARADIGM_SUBMITTED | Iteration 66 | Paradigm 3/3 | Usage: 12/6 | Idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr
+2025-12-04 23:23:44 | PARADIGM_SUBMITTED | Iteration 67 | Paradigm 1/3 | Usage: 13/6 | Idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize
+2025-12-04 23:26:04 | PARADIGM_SUBMITTED | Iteration 68 | Paradigm 2/3 | Usage: 14/6 | Idea: Directly solve a saturated-contact nonlinear system using scipy.optimize.root (c
+2025-12-04 23:27:25 | PARADIGM_SUBMITTED | Iteration 69 | Paradigm 3/3 | Usage: 15/6 | Idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr
+2025-12-04 23:28:33 | PARADIGM_COMPLETED | Iteration 63 | Program a700f059-61db-4c05-af6c-917f4413c23c | Iteration score: 0.896718 | Best score: 0.992512 | Paradigm idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr | Approach type: scipy.spatial.Voronoi | Status: failed
+2025-12-04 23:28:33 | CHECK | Iteration 63 | Best score: 0.992512 | Iteration score: 0.896718 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.992512] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:28:33 | PARADIGMS_CLEARED | Iteration: 63 | Used 15 times | Max usage: 6 | Paradigms cleared: 3
+2025-12-04 23:28:33 | PARADIGM_CLEARED | Iteration: 63 | Paradigm 1/3 | Idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize
+2025-12-04 23:28:33 | PARADIGM_CLEARED | Iteration: 63 | Paradigm 2/3 | Idea: Directly solve a saturated-contact nonlinear system using scipy.optimize.root (c
+2025-12-04 23:28:33 | PARADIGM_CLEARED | Iteration: 63 | Paradigm 3/3 | Idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr
+2025-12-04 23:28:33 | STAGNATION_HISTORY_RESET | Iteration: 63 | History cleared for fresh stagnation check
+2025-12-04 23:28:33 | STAGNATION_STATE_CHANGED | Iteration: 63 | Was stagnant: True → Now stagnant: False | Reason: Paradigms usage limit reached
+2025-12-04 23:28:36 | PARADIGM_COMPLETED | Iteration 64 | Program 243399c4-bc0b-4f66-9d8a-b52dde3fe222 | Iteration score: 0.979243 | Best score: 0.992512 | Paradigm idea: Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize | Approach type: scipy.optimize.minimize | Status: failed
+2025-12-04 23:28:36 | CHECK | Iteration 64 | Best score: 0.992512 | Iteration score: 0.979243 | History: [0.992512] | Building history (1/5)
+2025-12-04 23:37:06 | PARADIGM_COMPLETED | Iteration 69 | Program a59288b8-b9f9-4928-b70c-adc899a843b0 | Iteration score: 0.896718 | Best score: 0.992512 | Paradigm idea: Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to pr | Approach type: scipy.spatial.Voronoi | Status: failed
+2025-12-04 23:37:06 | CHECK | Iteration 69 | Best score: 0.992512 | Iteration score: 0.896718 | History: [0.992512, 0.992512] | Building history (2/5)
+2025-12-04 23:38:38 | CHECK | Iteration 70 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512] | Building history (3/5)
+2025-12-04 23:39:55 | CHECK | Iteration 72 | Best score: 0.992512 | History: [0.992512, 0.992512, 0.992512, 0.992512] | Building history (4/5)
+2025-12-04 23:40:33 | CHECK | Iteration 73 | Best score: 0.996496 | History: [0.992512, 0.992512, 0.992512, 0.992512, 0.996496] | Improvement rate: 0.40% | Stagnant: True
+2025-12-04 23:40:33 | STAGNATION DETECTED | Iteration 73 | Best score: 0.996496
+2025-12-04 23:40:33 | PARADIGMS_GENERATION_STARTED | Iteration: 73 | Best score: 0.996496
+2025-12-04 23:40:33 | PARADIGMS_GENERATION_STARTED | Model: gpt-5-mini | Temperature: 1.0 | Best score: 0.996496
+2025-12-04 23:40:33 | PREVIOUSLY_TRIED_FEEDBACK | Feedback being passed to LLM:
+2025-12-04 23:40:33 |   ## CRITICAL: Previously Tried Ideas - ANALYZE THIS FIRST
+2025-12-04 23:40:33 |   
+2025-12-04 23:40:33 |   **IMPORTANT:** Ideas are grouped by approach type. Review what was tried and what happened.
+2025-12-04 23:40:33 |   
+2025-12-04 23:40:33 |   ### Previously Tried Approaches (What Happened):
+2025-12-04 23:40:33 |   **scipy.optimize.minimize:**
+2025-12-04 23:40:33 |     scipy.optimize.minimize | Score: 0.990325 → 0.527349 (-46.75%)
+2025-12-04 23:40:33 |     scipy.optimize.minimize | Score: 0.990325 → 0.941526 (-4.93%)
+2025-12-04 23:40:33 |     Parametric hex-lattice template optimization via scipy.optimize.minimize | Score: 0.992512 → 0.833313 (-16.04%)
+2025-12-04 23:40:33 |     Parametric hex-lattice template optimization via scipy.optimize.minimize | Score: 0.992512 → 0.850790 (-14.28%)
+2025-12-04 23:40:33 |     Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize.minimize) | Score: 0.992512 → 0.979243 (-1.34%)
+2025-12-04 23:40:33 |   **scipy.spatial.cKDTree.query:**
+2025-12-04 23:40:33 |     scipy.spatial.cKDTree.query | Score: 0.990325 → 0.111683 (-88.72%)
+2025-12-04 23:40:33 |     scipy.spatial.cKDTree.query | Score: 0.990325 → 0.795348 (-19.69%)
+2025-12-04 23:40:33 |   **scipy.spatial.Voronoi:**
+2025-12-04 23:40:33 |     Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spatial.Voronoi | Score: 0.992512 → 0.936819 (-5.61%)
+2025-12-04 23:40:33 |     Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to produce centers with r | Score: 0.992512 → 0.896718 (-9.65%)
+2025-12-04 23:40:33 |     Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to produce centers with r | Score: 0.992512 → 0.896718 (-9.65%)
+2025-12-04 23:40:33 |   
+2025-12-04 23:40:33 |   
+2025-12-04 23:41:36 | PARADIGMS_GENERATED | Count: 3 | Best score: 0.996496
+2025-12-04 23:41:36 | 
+2025-12-04 23:41:36 | PARADIGM_1_FULL:
+2025-12-04 23:41:36 |   Idea: scipy.optimize.minimize
+2025-12-04 23:41:36 |   Description: Full joint constrained nonlinear optimization (SLSQP) over all circle centers and radii using a pruned set of pairwise constraints derived from local neighborhoods. Analysis of the current program: it builds high-quality hex-like templates, computes analytic radii greedily, then optionally calls a small SLSQP repair (_opt_slsqp). Strengths: deterministic templates give a very good feasible starting point and the greedy radii quickly produce a nearly-tight non-overlapping packing. Weaknesses: the current SLSQP call is optional and the constraint set is full (O(n^2) constraints) which can be numerically stiff; the program performs template enumeration then local refinement (multi-stage) which may limit the optimizer's ability to improve globally. How this idea beats it: set up a single-call constrained optimizer that simultaneously adjusts all 3*n variables (x,y,r) to maximize sum(r), but (a) use only local neighbor pair constraints (k nearest neighbors, e.g. k=6) to reduce ill-conditioning and keep constraint Jacobian sparse, (b) supply analytic gradient for the objective (constant in r entries) and inexpensive finite-difference or analytic approximation for active constraints, and (c) use a tight feasible initial point computed analytically (centers from the best template in code and radii = border-bound clipped greedy radii). Implementation steps: 1) pack z = [x0,y0,r0,...] and define objective f(z) = -sum(r_i). Provide jacobian g with -1 entries in r positions. 2) Build inequality constraints: boundary constraints x_i - r_i >= 0, y_i - r_i >= 0, 1 - (x_i + r_i) >= 0, 1 - (y_i + r_i) >= 0; neighbor constraints: for each i add D_ij - (r_i + r_j) >= 0 only for j in k-nearest neighbors of i (use Euclidean distances of initial centers to select neighbors). 3) Call scipy.optimize.minimize(method='SLSQP', jac supplied, constraints with 'ineq', bounds (0,1) for x/y and (0,1) for r but r upper bounded by border-dist to speed). 4) After minimize, perform a single deterministic final repair pass (clip radii to border, reduce overlapping pairs) and return results. Key parameter choices: k=5..8; SLSQP options {'maxiter':2000,'ftol':1e-12}. This is a single minimize call in the evaluator-run path and directly maximizes the sum of radii consistent with evaluator constraints. The smaller/pruned constraint set keeps SLSQP stable and avoids the multi-stage trap while still allowing joint continuous improvement.
+2025-12-04 23:41:36 |   What to optimize: Maximize the sum of radii (objective used by evaluator). Constrain all circles to be inside [0,1]^2 and non-overlapping (pairwise constraints pruned to k nearest neighbors).
+2025-12-04 23:41:36 |   Cautions: Prune constraints to k-nearest neighbors only; include boundary constraints for r upper bounds in variable bounds to keep the initial point feasible. Ensure constraint tolerances eps are small but not zero (eg eps=1e-10). Provide an objective Jacobian to help SLSQP. Use deterministic seeding and fixed initial template centers to keep the result reproducible. Watch for scaling (x/y ~1 but r~0.05) — use consistent tolerances. If SciPy isn't available, fall back to the current greedy method.
+2025-12-04 23:41:36 | 
+2025-12-04 23:41:36 | 
+2025-12-04 23:41:36 | PARADIGM_2_FULL:
+2025-12-04 23:41:36 |   Idea: scipy.spatial.cKDTree.query
+2025-12-04 23:41:36 |   Description: Dense hexagonal candidate-sampling + deterministic greedy selection using spatial indexing. Instead of starting from a small set of handcrafted templates, generate a dense hex-lattice of candidate centers clipped to the unit square (multiple horizontal/vertical offsets to cover alignment variations). Compute each candidate's maximum feasible radius analytically as min(distance-to-border, 0.5*distance-to-nearest-candidate). Use scipy.spatial.cKDTree.query to compute nearest-neighbor distances quickly for all candidates. Then select 26 circles by a single-pass greedy selection: sort candidates by their candidate radius descending; iterate and accept a candidate if it does not overlap any already-accepted circle (check distances via the same KDTree or incremental pairwise checks). After selection, compute the exact maximal radii for the chosen centers using pairwise distances and border distances (r_i = min(border_i, min_j (d_ij - r_j))). Finally, run a deterministic local repair that decreases radii to remove any residual overlaps. Why this helps: dense candidate sampling implicitly encodes many packing topologies (edge-aligned, shifted hex, asymmetric shells) and the greedy top-down selection picks the largest possible circles first, producing a high sum of radii without iterative non-convex optimization. Implementation steps: 1) build hex grid with spacing s (tune s ~ current best mean diameter / 2; try s around 0.04..0.06). 2) build cKDTree for candidates; compute for each candidate the 2nd nearest neighbor distance (first is itself) to get 0.5*neighbor-dist. 3) candidate radius = min(border, 0.5*nn_dist). 4) sort and greedy-select top 26 non-overlapping circles (use Euclidean checks against accepted centers). 5) final analytic radius tightening and repair. This approach is a single deterministic routine dominated by calls to cKDTree.query and vectorized numpy operations. Using multiple lattice offsets (2 or 3 pre-chosen shifts) in the same run and choosing the best outcome is allowed and remains deterministic if offsets are constants.
+2025-12-04 23:41:36 |   What to optimize: Maximize sum of radii by selecting 26 highest-quality candidate centers from a dense hex-lattice; radii derived analytically from distances to border and to nearest candidate neighbors (then tightened to enforce non-overlap).
+2025-12-04 23:41:36 |   Cautions: Choose grid spacing sufficiently fine to offer diverse layouts but not so fine that the candidate count explodes (keep candidates ~ few hundreds). When computing nearest-neighbor distances, ignore self-distance. Greedy selection must check non-overlap robustly with a small tolerance (1e-8). Use deterministic offsets for reproducibility. If using cKDTree, use query(k=2) to get nearest neighbor distances reliably. Ensure the final radii satisfy the evaluator's inside-square and non-overlap checks.
+2025-12-04 23:41:36 | 
+2025-12-04 23:41:36 | 
+2025-12-04 23:41:36 | PARADIGM_3_FULL:
+2025-12-04 23:41:36 |   Idea: scipy.optimize.differential_evolution
+2025-12-04 23:41:36 |   Description: Global search over a low-dimensional parametric template using differential evolution (single-call DE). Instead of optimizing all 3*n variables directly, parametrize the packing by a compact set of continuous parameters that generate 26 centers (e.g., y-layer positions and horizontal shifts for a 5- or 6-row staggered hex-like layout: ~10–14 parameters). For any parameter vector, deterministically build the candidate centers (vectorized), compute analytic feasible radii with the fast greedy radii routine (as in current program _greedy_radii/_final_repair), and return the negative sum of radii as the objective. Run scipy.optimize.differential_evolution once to globally search the parameter space for the best template shape. Why this helps: DE explores many qualitatively different asymmetries and row offsets, finding placements that reduce edge loss and exploit the square corners better than handcrafted templates. DE naturally escapes local minima and optimizes topology (which small local SLSQP runs might not change). Implementation steps: 1) Define parameter vector P = [y1..y_k, shift1..shift_k, spacing_scale,...] with bounds (e.g., y in [0.05,0.95], shifts in [-0.05,0.05], spacing_scale in [0.85,1.15]). 2) Implement a fast objective that builds centers from P and computes radii via the greedy analytic routine (pure numpy). 3) Call scipy.optimize.differential_evolution(func, bounds, strategy='best1bin', popsize=15, maxiter=200, tol=1e-6, seed=0). 4) Use the best resulting centers and radii returned by the objective, run a single final deterministic repair and return. This is a single DE invocation from the program's perspective (a single outer optimizer call).
+2025-12-04 23:41:36 |   What to optimize: Maximize sum of radii indirectly by optimizing template parameters that generate center locations; the objective evaluated inside DE is the analytic sum of radii computed from those centers and the square boundary constraints.
+2025-12-04 23:41:36 |   Cautions: DE can be slow; tune popsize and maxiter to fit evaluation time (the evaluator allows long timeouts but keep it reasonable). Make the objective vectorized and avoid Python loops in the inner evaluation to reduce cost. Fix the random seed to make the result deterministic. Ensure the parametric generator always produces 26 centers and they lie in [0,1]^2. If SciPy's differential_evolution is unavailable, fall back to the current template enumeration method.
+2025-12-04 23:41:36 | 
+2025-12-04 23:42:53 | CHECK | Iteration 75 | Best score: 0.996496 | History: [0.992512, 0.992512, 0.992512, 0.996496, 0.996496] | Improvement rate: 0.40% | Stagnant: True
+2025-12-04 23:42:53 | PARADIGM_SUBMITTED | Iteration 81 | Paradigm 1/3 | Usage: 1/6 | Idea: scipy.optimize.minimize
+2025-12-04 23:47:07 | CHECK | Iteration 76 | Best score: 0.996496 | History: [0.992512, 0.992512, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.40% | Stagnant: True
+2025-12-04 23:47:07 | PARADIGM_SUBMITTED | Iteration 82 | Paradigm 2/3 | Usage: 2/6 | Idea: scipy.spatial.cKDTree.query
+2025-12-04 23:48:38 | CHECK | Iteration 77 | Best score: 0.996496 | History: [0.992512, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.40% | Stagnant: True
+2025-12-04 23:48:38 | PARADIGM_SUBMITTED | Iteration 83 | Paradigm 3/3 | Usage: 3/6 | Idea: scipy.optimize.differential_evolution
+2025-12-04 23:51:52 | CHECK | Iteration 79 | Best score: 0.996496 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:51:52 | PARADIGM_SUBMITTED | Iteration 84 | Paradigm 1/3 | Usage: 4/6 | Idea: scipy.optimize.minimize
+2025-12-04 23:52:33 | CHECK | Iteration 80 | Best score: 0.996496 | Iteration score: 0.996496 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:52:33 | PARADIGM_SUBMITTED | Iteration 85 | Paradigm 2/3 | Usage: 5/6 | Idea: scipy.spatial.cKDTree.query
+2025-12-04 23:52:52 | CHECK | Iteration 74 | Best score: 0.996496 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:52:52 | PARADIGM_SUBMITTED | Iteration 86 | Paradigm 3/3 | Usage: 6/6 | Idea: scipy.optimize.differential_evolution
+2025-12-04 23:54:00 | PARADIGM_COMPLETED | Iteration 81 | Program ee5b0c9c-27ce-4e68-bf07-1f3c897fde31 | Iteration score: 0.996496 | Best score: 0.996496 | Paradigm idea: scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: failed
+2025-12-04 23:54:00 | CHECK | Iteration 81 | Best score: 0.996496 | Iteration score: 0.996496 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:54:00 | PARADIGMS_CLEARED | Iteration: 81 | Used 6 times | Max usage: 6 | Paradigms cleared: 3
+2025-12-04 23:54:00 | PARADIGM_CLEARED | Iteration: 81 | Paradigm 1/3 | Idea: scipy.optimize.minimize
+2025-12-04 23:54:00 | PARADIGM_CLEARED | Iteration: 81 | Paradigm 2/3 | Idea: scipy.spatial.cKDTree.query
+2025-12-04 23:54:00 | PARADIGM_CLEARED | Iteration: 81 | Paradigm 3/3 | Idea: scipy.optimize.differential_evolution
+2025-12-04 23:54:00 | STAGNATION_HISTORY_RESET | Iteration: 81 | History cleared for fresh stagnation check
+2025-12-04 23:54:00 | STAGNATION_STATE_CHANGED | Iteration: 81 | Was stagnant: True → Now stagnant: False | Reason: Paradigms usage limit reached
+2025-12-04 23:55:02 | CHECK | Iteration 71 | Best score: 0.996496 | History: [0.996496] | Building history (1/5)
+2025-12-04 23:56:20 | CHECK | Iteration 78 | Best score: 0.996496 | History: [0.996496, 0.996496] | Building history (2/5)
+2025-12-04 23:57:24 | PARADIGM_COMPLETED | Iteration 82 | Program ad54efda-8a13-4ea9-af29-25f6032ef7b1 | Iteration score: 0.692772 | Best score: 0.996496 | Paradigm idea: scipy.spatial.cKDTree.query | Approach type: scipy.spatial.cKDTree.query | Status: failed
+2025-12-04 23:57:24 | CHECK | Iteration 82 | Best score: 0.996496 | Iteration score: 0.692772 | History: [0.996496, 0.996496, 0.996496] | Building history (3/5)
+2025-12-04 23:58:18 | PARADIGM_COMPLETED | Iteration 84 | Program a13e502d-7ec0-4151-957f-1824486dfdcc | Iteration score: 0.000000 | Best score: 0.996496 | Paradigm idea: scipy.optimize.minimize | Approach type: scipy.optimize.minimize | Status: correctness
+2025-12-04 23:58:18 | CHECK | Iteration 84 | Best score: 0.996496 | Iteration score: 0.000000 | History: [0.996496, 0.996496, 0.996496, 0.996496] | Building history (4/5)
+2025-12-04 23:59:04 | CHECK | Iteration 87 | Best score: 0.996496 | Iteration score: 0.841240 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-04 23:59:04 | STAGNATION DETECTED | Iteration 87 | Best score: 0.996496
+2025-12-04 23:59:04 | PARADIGMS_GENERATION_STARTED | Iteration: 87 | Best score: 0.996496
+2025-12-04 23:59:04 | STAGNATION_STATE_CHANGED | Iteration 87 | Was stagnant: False → Now stagnant: True
+2025-12-04 23:59:04 | PARADIGMS_GENERATION_STARTED | Model: gpt-5-mini | Temperature: 1.0 | Best score: 0.996496
+2025-12-04 23:59:04 | PREVIOUSLY_TRIED_FEEDBACK | Feedback being passed to LLM:
+2025-12-04 23:59:04 |   ## CRITICAL: Previously Tried Ideas - ANALYZE THIS FIRST
+2025-12-04 23:59:04 |   
+2025-12-04 23:59:04 |   **IMPORTANT:** Ideas are grouped by approach type. Review what was tried and what happened.
+2025-12-04 23:59:04 |   
+2025-12-04 23:59:04 |   ### Previously Tried Approaches (What Happened):
+2025-12-04 23:59:04 |   **scipy.spatial.cKDTree.query:**
+2025-12-04 23:59:04 |     scipy.spatial.cKDTree.query | Score: 0.990325 → 0.795348 (-19.69%)
+2025-12-04 23:59:04 |     scipy.spatial.cKDTree.query | Score: 0.996496 → 0.692772 (-30.48%)
+2025-12-04 23:59:04 |   **scipy.optimize.minimize:**
+2025-12-04 23:59:04 |     Parametric hex-lattice template optimization via scipy.optimize.minimize | Score: 0.992512 → 0.833313 (-16.04%)
+2025-12-04 23:59:04 |     Parametric hex-lattice template optimization via scipy.optimize.minimize | Score: 0.992512 → 0.850790 (-14.28%)
+2025-12-04 23:59:04 |     Constrained SLSQP but with k-nearest neighbor constraint pruning (scipy.optimize.minimize) | Score: 0.992512 → 0.979243 (-1.34%)
+2025-12-04 23:59:04 |     scipy.optimize.minimize | Score: 0.996496 → 0.996496 (-0.00%)
+2025-12-04 23:59:04 |     scipy.optimize.minimize | Score: 0.996496 → 0.000000 (correctness issue)
+2025-12-04 23:59:04 |   **scipy.spatial.Voronoi:**
+2025-12-04 23:59:04 |     Centroidal Voronoi / Voronoi-inradius deterministic relaxation using scipy.spatial.Voronoi | Score: 0.992512 → 0.936819 (-5.61%)
+2025-12-04 23:59:04 |     Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to produce centers with r | Score: 0.992512 → 0.896718 (-9.65%)
+2025-12-04 23:59:04 |     Voronoi-inradius (CVT) deterministic placement using scipy.spatial.Voronoi to produce centers with r | Score: 0.992512 → 0.896718 (-9.65%)
+2025-12-04 23:59:04 |   
+2025-12-04 23:59:04 |   
+2025-12-04 23:59:56 | PARADIGMS_GENERATED | Count: 3 | Best score: 0.996496
+2025-12-04 23:59:56 | 
+2025-12-04 23:59:56 | PARADIGM_1_FULL:
+2025-12-04 23:59:56 |   Idea: Global parametric-template search via scipy.optimize.differential_evolution
+2025-12-04 23:59:56 |   Description: Analysis & motivation: the current program gets almost-optimal sum by enumerating a few hand-crafted row templates and then computing greedy radii; its strength is a small structured search space (rows & offsets) and deterministic greedy radii. Weakness: hand-picked templates are limited and local greedy radii cannot recover poor center choices. Breakthrough: replace hand enumeration with a compact parametric template (e.g., 5 rows with counts fixed to sum 26, parametrize each row by an x-phase offset and a single row y-coordinate, plus a small per-row horizontal spacing scale). This gives ~10-12 continuous parameters. Use scipy.optimize.differential_evolution once (single deterministic run with seed) to globally optimize these parameters with an objective that (a) builds centers from parameters, (b) computes feasible radii by the same analytic greedy/min-cut (fast vectorized routine), and (c) returns negative sum-of-radii minus a large penalty for any overlap/bound violations. Because differential_evolution explores globally it can escape the hand-crafted-basin and find a better phase/spacing arrangement that reduces edge losses. Implementation steps: (1) define parameter vector p = [y1..yK, phase1..phaseK, spacing1..spacingK], (2) build centers deterministically from p, (3) compute radii r = greedy_radii(centers) and penalty = sum(max(0, overlap_amount)^2), (4) objective = -sum(r) + bigcoef*penalty. Call scipy.optimize.differential_evolution(obj, bounds, seed=0, maxiter=200, popsize=15). Use the resulting p to produce final centers and radii, then call the existing _final_repair to ensure feasibility. This is a single-call global optimizer that stays deterministic (seed provided) and searches a low-dimensional, physically meaningful space. It directly targets the evaluator metric (sum of radii) while keeping feasibility correct via penalties and final repair.
+2025-12-04 23:59:56 |   What to optimize: Maximize sum of radii (the evaluator's primary metric) by changing center positions via a low-dimensional parametric template (row y positions, per-row x-phase/spacing).
+2025-12-04 23:59:56 |   Cautions: Keep parameter dimensionality small (≈10–12) to make differential_evolution feasible within time. Use a strong penalty factor (>> sum target) so the optimizer avoids infeasible configurations; still run _final_repair at the end to remove tiny overlaps. Fix random seed to ensure deterministic output. Vectorize greedy_radii and overlap penalty computations to be fast. Avoid nested multi-stage optimization; the DE call must be the single optimizer stage that directly returns best parameters.
+2025-12-04 23:59:56 | 
+2025-12-04 23:59:56 | 
+2025-12-04 23:59:56 | PARADIGM_2_FULL:
+2025-12-04 23:59:56 |   Idea: Single-call full constrained nonlinear solve with scipy.optimize.minimize (method='trust-constr') using analytic Jacobian & sparse structure
+2025-12-04 23:59:56 |   Description: Analysis & motivation: the current code already uses SLSQP as an optional refinement but does not supply analytic gradients nor exploit the sparsity of the pairwise constraints. SLSQP can stall on many inequality constraints and is less robust for many variables/constraints. Breakthrough: perform one deterministic constrained global optimization over all 3*26 variables (x_i, y_i, r_i) using scipy.optimize.minimize with method='trust-constr', supplying analytic Jacobian of constraints and a sparse Jacobian pattern (only border constraints and pairwise distance constraints exist). This approach optimizes the true objective (maximize sum r_i, implemented as minimize negative sum) with all constraints enforced directly: box bounds for variables, linear border constraints x-r>=0 etc., and nonlinear pairwise distance constraints D_ij - (r_i + r_j) >= 0. Provide analytic gradients: gradient of objective is trivial (d/d r_i = -1), gradients of border constraints are sparse and simple, and gradients of pairwise constraints follow from (x_i-x_j)/D_ij etc. Provide the sparsity pattern to trust-constr (Jacobian as scipy.sparse.csr_matrix). Using trust-constr with analytic derivatives significantly improves convergence quality and robustness vs SLSQP and avoids many local repair iterations. Implementation steps: (1) pack variables z of length 78, (2) implement objective and analytic grad, (3) implement constraint functions and analytic Jacobian rows for border and pair pairs (use small epsilon to avoid division-by-zero), (4) provide bounds and sparse_jacobian structure, (5) call minimize(..., method='trust-constr', options={'maxiter':1000,'gtol':1e-9}). The single minimize call yields centers and radii directly and deterministically (use deterministic initial guess provided by current template).
+2025-12-04 23:59:56 |   What to optimize: Directly maximize sum of radii under all feasibility constraints (so the evaluator's sum_radii is directly optimized while validity is enforced exactly by constraints).
+2025-12-04 23:59:56 |   Cautions: Construct analytic Jacobian carefully to avoid 0/0 when two centers coincide in the initial guess (add tiny floor to D_ij). Use sparse matrices for Jacobian to keep the optimizer efficient (n_constraints ~ n + n + n(n-1)/2). Ensure initial guess is feasible (or near-feasible) — use the current program's greedy_radii result as the starting point to guarantee feasibility. trust-constr accepts only single function call (minimize) so do not chain optimization stages. Watch out for floating numerical instability in gradients when distances are very small — clamp denominators to a small positive constant.
+2025-12-04 23:59:56 | 
+2025-12-04 23:59:56 | 
+2025-12-04 23:59:56 | PARADIGM_3_FULL:
+2025-12-04 23:59:56 |   Idea: Deterministic constructive fill via analytic circle insertion (corner-edge seeding + Apollonius-style gap filling) using numpy.linalg.solve for tangency equations
+2025-12-04 23:59:56 |   Description: Analysis & motivation: greedy global optimization is powerful but heavy; a constructive geometric approach that deterministically grows circles to fill the largest gaps can outperform handcrafted templates. Breakthrough: start with a deterministic seed of large circles at the four corners and mid-edge positions (place 8–10 seeded large circles), then iteratively insert the largest possible circle that is tangent to either two existing circles and a wall or tangent to three existing circles. Each insertion is an Apollonius problem (solve small quadratic/linear systems to get center and radius) — this has closed-form algebraic solutions which can be solved with numpy.linalg.solve and quadratic formulas. At each step identify candidate insertion locations by enumerating triples (i,j,k) of boundary elements (circle or wall treated as circle of infinite radius/line) that define possible tangent circles, compute the feasible solution (center and radius>0 and inside square and not overlapping), and pick the candidate with largest radius. Repeat deterministically until 26 circles are placed. After construction, perform a final single-pass repair that shrinks circles minimally if any numerical overlap exists. This algorithm builds a tightly-packed Apollonian-like filling adapted to the square boundary and often yields superior packing because it places each circle maximally into the largest cavity instead of relying on templates. Implementation details: represent boundaries (walls) as line constraints and include them in algebraic tangency solves; enumerate candidate triples efficiently by restricting to nearby elements using pairwise distances; use numpy.linalg.solve and closed-form roots for the quadratic tangency conditions.
+2025-12-04 23:59:56 |   What to optimize: Maximize sum of radii indirectly by always inserting the largest feasible circle available (largest-inscribed approach), which tends to fill high-value cavities first and reduces wasted edge-space.
+2025-12-04 23:59:56 |   Cautions: Candidate enumeration is O(n^3) in worst case; prune using distance thresholds and only consider triples involving at least one boundary element or nearby circles. Use robust algebraic filtering to discard spurious roots. Ensure deterministic tie-breaking and sort candidate lists to keep outputs reproducible. Use numpy.linalg.solve for linear systems and safe quadratic solvers with discriminant clamping.
+2025-12-04 23:59:56 | 
+2025-12-05 00:00:21 | PARADIGM_COMPLETED | Iteration 83 | Program 2b1b14a7-0511-4214-a4f5-d6e2ca440f30 | Iteration score: 0.761840 | Best score: 0.996496 | Paradigm idea: scipy.optimize.differential_evolution | Approach type: scipy.optimize.differential_evolution | Status: failed
+2025-12-05 00:00:21 | CHECK | Iteration 83 | Best score: 0.996496 | Iteration score: 0.761840 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:00:21 | PARADIGM_SUBMITTED | Iteration 93 | Paradigm 1/3 | Usage: 1/6 | Idea: Global parametric-template search via scipy.optimize.differential_evolution
+2025-12-05 00:00:49 | PARADIGM_COMPLETED | Iteration 86 | Program c1315d29-4180-4e57-87bd-fcec9ae8e970 | Iteration score: 0.922646 | Best score: 0.996496 | Paradigm idea: scipy.optimize.differential_evolution | Approach type: scipy.optimize.differential_evolution | Status: failed
+2025-12-05 00:00:49 | CHECK | Iteration 86 | Best score: 0.996496 | Iteration score: 0.922646 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:00:49 | PARADIGM_SUBMITTED | Iteration 94 | Paradigm 2/3 | Usage: 2/6 | Idea: Single-call full constrained nonlinear solve with scipy.optimize.minimize (metho
+2025-12-05 00:01:50 | PARADIGM_COMPLETED | Iteration 85 | Program daf79bd2-acad-4bc1-b681-0ccb2b5993d8 | Iteration score: 0.296015 | Best score: 0.996496 | Paradigm idea: scipy.spatial.cKDTree.query | Approach type: scipy.spatial.cKDTree.query | Status: failed
+2025-12-05 00:01:50 | CHECK | Iteration 85 | Best score: 0.996496 | Iteration score: 0.296015 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:01:50 | PARADIGM_SUBMITTED | Iteration 95 | Paradigm 3/3 | Usage: 3/6 | Idea: Deterministic constructive fill via analytic circle insertion (corner-edge seedi
+2025-12-05 00:05:02 | CHECK | Iteration 88 | Best score: 0.996496 | Iteration score: 0.812983 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:05:02 | PARADIGM_SUBMITTED | Iteration 96 | Paradigm 1/3 | Usage: 4/6 | Idea: Global parametric-template search via scipy.optimize.differential_evolution
+2025-12-05 00:05:04 | CHECK | Iteration 91 | Best score: 0.996496 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:05:04 | PARADIGM_SUBMITTED | Iteration 97 | Paradigm 2/3 | Usage: 5/6 | Idea: Single-call full constrained nonlinear solve with scipy.optimize.minimize (metho
+2025-12-05 00:09:59 | PARADIGM_COMPLETED | Iteration 93 | Program 4e01b6d8-b965-4196-846e-da84947c12db | Iteration score: 0.873346 | Best score: 0.996496 | Paradigm idea: Global parametric-template search via scipy.optimize.differential_evolution | Approach type: scipy.optimize.differential_evolution | Status: failed
+2025-12-05 00:09:59 | CHECK | Iteration 93 | Best score: 0.996496 | Iteration score: 0.873346 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:09:59 | PARADIGM_SUBMITTED | Iteration 98 | Paradigm 3/3 | Usage: 6/6 | Idea: Deterministic constructive fill via analytic circle insertion (corner-edge seedi
+2025-12-05 00:11:03 | CHECK | Iteration 89 | Best score: 0.996496 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:11:03 | PARADIGM_SUBMITTED | Iteration 99 | Paradigm 1/3 | Usage: 7/6 | Idea: Global parametric-template search via scipy.optimize.differential_evolution
+2025-12-05 00:11:59 | CHECK | Iteration 92 | Best score: 0.996496 | Iteration score: 0.992370 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:11:59 | PARADIGMS_CLEARED | Iteration: 92 | Used 7 times | Max usage: 6 | Paradigms cleared: 3
+2025-12-05 00:11:59 | PARADIGM_CLEARED | Iteration: 92 | Paradigm 1/3 | Idea: Global parametric-template search via scipy.optimize.differential_evolution
+2025-12-05 00:11:59 | PARADIGM_CLEARED | Iteration: 92 | Paradigm 2/3 | Idea: Single-call full constrained nonlinear solve with scipy.optimize.minimize (metho
+2025-12-05 00:11:59 | PARADIGM_CLEARED | Iteration: 92 | Paradigm 3/3 | Idea: Deterministic constructive fill via analytic circle insertion (corner-edge seedi
+2025-12-05 00:11:59 | STAGNATION_HISTORY_RESET | Iteration: 92 | History cleared for fresh stagnation check
+2025-12-05 00:11:59 | STAGNATION_STATE_CHANGED | Iteration: 92 | Was stagnant: True → Now stagnant: False | Reason: Paradigms usage limit reached
+2025-12-05 00:14:35 | CHECK | Iteration 90 | Best score: 0.996496 | History: [0.996496] | Building history (1/5)
+2025-12-05 00:15:57 | PARADIGM_COMPLETED | Iteration 96 | Program d739ef84-3aa3-41a1-9c59-edfe105741f8 | Iteration score: 0.706712 | Best score: 0.996496 | Paradigm idea: Global parametric-template search via scipy.optimize.differential_evolution | Approach type: scipy.optimize.differential_evolution | Status: failed
+2025-12-05 00:15:57 | CHECK | Iteration 96 | Best score: 0.996496 | Iteration score: 0.706712 | History: [0.996496, 0.996496] | Building history (2/5)
+2025-12-05 00:16:49 | PARADIGM_COMPLETED | Iteration 94 | Program 26ceb53b-10a0-4cee-9fb3-d364fdcf8e3a | Iteration score: 0.985296 | Best score: 0.996496 | Paradigm idea: Single-call full constrained nonlinear solve with scipy.optimize.minimize (metho | Approach type: scipy.optimize.minimize | Status: failed
+2025-12-05 00:16:49 | CHECK | Iteration 94 | Best score: 0.996496 | Iteration score: 0.985296 | History: [0.996496, 0.996496, 0.996496] | Building history (3/5)
+2025-12-05 00:21:02 | PARADIGM_COMPLETED | Iteration 99 | Program 29bc061d-b17d-46a5-96f4-c6328095d662 | Iteration score: 0.929948 | Best score: 0.996496 | Paradigm idea: Global parametric-template search via scipy.optimize.differential_evolution | Approach type: scipy.optimize.differential_evolution | Status: failed
+2025-12-05 00:21:02 | CHECK | Iteration 99 | Best score: 0.996496 | Iteration score: 0.929948 | History: [0.996496, 0.996496, 0.996496, 0.996496] | Building history (4/5)
+2025-12-05 00:23:31 | CHECK | Iteration 100 | Best score: 0.996496 | History: [0.996496, 0.996496, 0.996496, 0.996496, 0.996496] | Improvement rate: 0.00% | Stagnant: True
+2025-12-05 00:23:31 | STAGNATION DETECTED | Iteration 100 | Best score: 0.996496
+2025-12-05 00:23:31 | PARADIGMS_GENERATION_STARTED | Iteration: 100 | Best score: 0.996496
+2025-12-05 00:23:31 | PARADIGMS_GENERATION_STARTED | Model: gpt-5-mini | Temperature: 1.0 | Best score: 0.996496
+2025-12-05 00:23:31 | PREVIOUSLY_TRIED_FEEDBACK | Feedback being passed to LLM:
+2025-12-05 00:23:31 |   ## CRITICAL: Previously Tried Ideas - ANALYZE THIS FIRST
+2025-12-05 00:23:31 |   
+2025-12-05 00:23:31 |   **IMPORTANT:** Ideas are grouped by approach type. Review what was tried and what happened.
+2025-12-05 00:23:31 |   
+2025-12-05 00:23:31 |   ### Previously Tried Approaches (What Happened):
+2025-12-05 00:23:31 |   **scipy.optimize.minimize:**
+2025-12-05 00:23:31 |     scipy.optimize.minimize | Score: 0.996496 → 0.996496 (-0.00%)
+2025-12-05 00:23:31 |     scipy.optimize.minimize | Score: 0.996496 → 0.000000 (correctness issue)
+2025-12-05 00:23:31 |     Single-call full constrained nonlinear solve with scipy.optimize.minimize (method='trust-constr') us | Score: 0.996496 → 0.985296 (-1.12%)
+2025-12-05 00:23:31 |   **scipy.spatial.cKDTree.query:**
+2025-12-05 00:23:31 |     scipy.spatial.cKDTree.query | Score: 0.996496 → 0.692772 (-30.48%)
+2025-12-05 00:23:31 |     scipy.spatial.cKDTree.query | Score: 0.996496 → 0.296015 (-70.29%)
+2025-12-05 00:23:31 |   **scipy.optimize.differential_evolution:**
+2025-12-05 00:23:31 |     scipy.optimize.differential_evolution | Score: 0.996496 → 0.761840 (-23.55%)
+2025-12-05 00:23:31 |     scipy.optimize.differential_evolution | Score: 0.996496 → 0.922646 (-7.41%)
+2025-12-05 00:23:31 |     Global parametric-template search via scipy.optimize.differential_evolution | Score: 0.996496 → 0.873346 (-12.36%)
+2025-12-05 00:23:31 |     Global parametric-template search via scipy.optimize.differential_evolution | Score: 0.996496 → 0.706712 (-29.08%)
+2025-12-05 00:23:31 |     Global parametric-template search via scipy.optimize.differential_evolution | Score: 0.996496 → 0.929948 (-6.68%)
+2025-12-05 00:23:31 |   
+2025-12-05 00:23:31 |   
+2025-12-05 00:24:24 | PARADIGMS_GENERATED | Count: 3 | Best score: 0.996496
+2025-12-05 00:24:24 | 
+2025-12-05 00:24:24 | PARADIGM_1_FULL:
+2025-12-05 00:24:24 |   Idea: scipy.optimize.linprog
+2025-12-05 00:24:24 |   Description: Replace the current greedy radii solver with a deterministic linear program that maximizes the sum of radii for a fixed set of centers. For a given centers array C (shape (26,2)) form linear constraints: for each circle i, r_i <= min(x_i, 1-x_i, y_i, 1-y_i); for each unordered pair (i,j) enforce r_i + r_j <= d_ij where d_ij = ||C[i]-C[j]||. Set objective maximize sum(r) (linprog minimizes, so minimize -sum(r)). Use bounds r_i >= 0. Solve once with scipy.optimize.linprog (method='highs' or 'highs-ds') which is deterministic and fast. After solving, run the same final repair clipping step to remove tiny numerical violations. This replaces the current iterative greedy adjustment with the true optimum radii for the given centers, guaranteeing improvement (or equality) over greedy and eliminating suboptimal local reductions.
+2025-12-05 00:24:24 |   What to optimize: Primary evaluator metric: sum of radii (sum_radii). Also ensures validity (no overlaps and respect borders).
+2025-12-05 00:24:24 |   Cautions: 1) Build only necessary pairwise constraints: if d_ij is very large you can skip (but for correctness include all pairs or prefilter with a neighbor radius). 2) Use relative tolerances with linprog solution to clip tiny negative values and ensure r_i <= border_bounds. 3) linprog expects a 1-D objective; use -1 for each radius. 4) Use 'highs' solver (default) for reliability. 5) Ensure output radii are numeric numpy arrays and sum matches reported_sum within 1e-6.
+2025-12-05 00:24:24 | 
+2025-12-05 00:24:24 | 
+2025-12-05 00:24:24 | PARADIGM_2_FULL:
+2025-12-05 00:24:24 |   Idea: scipy.spatial.Voronoi
+2025-12-05 00:24:24 |   Description: Use the Voronoi cell geometry of the fixed centers to compute a fast deterministic upper bound for each radius and use it as a high-quality initial radii vector or a cheap standalone constructor. For each center compute the distance from the center to the nearest Voronoi ridge (this equals half the distance to the closest other center) and to the unit square boundary; take radius r_i = min(distance_to_cell_boundary, distance_to_square_edge). This yields radii that guarantee no overlaps by construction (symmetric split of inter-center space). Implement via scipy.spatial.Voronoi (compute region vertices and distances) or just compute min_j ||C[i]-C[j]||/2 and border distance. This is extremely fast, deterministic, and simpler than greedy heuristics, and can be used as a baseline or to seed an LP or constrained solve.
+2025-12-05 00:24:24 |   What to optimize: Validity and a good deterministic baseline for sum_radii; reduces chance of overlaps and provides a reproducible packing with modest sum that is robust to numerical issues.
+2025-12-05 00:24:24 |   Cautions: 1) Voronoi on points near box edges requires clamping to the unit square; simple implementation using min_j distance/2 + border distance is preferable. 2) This approach splits inter-center gap symmetrically (r_i+r_j <= d_ij becomes r_i<=d_ij/2), so it may be suboptimal compared with LP (which can asymmetrically allocate radius), but it's deterministic and safe. 3) Ensure to clip radii to nonnegative and border bounds to avoid border violations.
+2025-12-05 00:24:24 | 
+2025-12-05 00:24:24 | 
+2025-12-05 00:24:24 | PARADIGM_3_FULL:
+2025-12-05 00:24:24 |   Idea: scipy.optimize.differential_evolution
+2025-12-05 00:24:24 |   Description: Optimize a low-dimensional parametric template (not every center) using global search (scipy.optimize.differential_evolution) where each individual encodes a small set of parameters: e.g., horizontal offsets for alternate rows, row spacing (y positions), and a uniform row-scale factor (total ~6-10 parameters). For each candidate parameter vector generate deterministic centers (26 points) by laying out rows with those parameters, then compute optimal radii by calling the LP (scipy.optimize.linprog) inside the objective evaluation. The objective returned to differential_evolution is -sum(radii) (so DE maximizes sum). Keep the parameter dimension small so the DE search is efficient and deterministic by fixing seed (popsize small, maxiter limited). This approach searches the continuous template space for structural improvements (row staggering, asymmetric spacing) while using LP to guarantee the best radii for each template; it combines global template search with provably optimal per-template radii.
+2025-12-05 00:24:24 |   What to optimize: Primary metric: sum of radii over all 26 circles. Secondary: template robustness to edge effects (DE can discover asymmetries that LP alone cannot).
+2025-12-05 00:24:24 |   Cautions: 1) This is a nested approach (DE outer + LP inner). To stay practical keep the DE dimension small (<=10) and restrict function evaluations (e.g., 200-1000 evals). 2) Make DE deterministic by setting seed via the 'seed' parameter. 3) Use cKDTree.query_pairs to prune pair constraints before building LP (performance). 4) Because of nesting, ensure the inner LP is robust and fast ('highs' solver), and cache repeated templates if needed. 5) Ensure the final output runs the LP one final time to produce the final radii returned to the evaluator.
+2025-12-05 00:24:24 | 
