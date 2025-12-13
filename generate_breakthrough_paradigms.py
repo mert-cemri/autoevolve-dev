@@ -497,13 +497,43 @@ async def generate_paradigms(
         print("WARNING: Detected Gemini API. Switching to OpenAI API.")
         api_base = "https://api.openai.com/v1"
     
-    client = openai.OpenAI(
-        api_key=api_key,
-        base_url=api_base,
-        timeout=900,  # 15 minutes for reasoning models
-    )
+    # Detect Azure OpenAI endpoint and use AzureOpenAI class if needed
+    is_azure = api_base and ".openai.azure.com" in api_base.lower()
+    
+    if is_azure:
+        # Parse Azure endpoint and API version
+        from urllib.parse import urlparse, parse_qs
+        
+        parsed_url = urlparse(api_base)
+        azure_endpoint = f"{parsed_url.scheme}://{parsed_url.netloc}"
+        
+        # Extract API version from query string or use default
+        query_params = parse_qs(parsed_url.query)
+        api_version = query_params.get("api-version", ["2024-12-01-preview"])[0]
+        
+        client = openai.AzureOpenAI(
+            azure_endpoint=azure_endpoint,
+            api_key=api_key,
+            api_version=api_version,
+            timeout=900,  # 15 minutes for reasoning models
+        )
+    else:
+        client = openai.OpenAI(
+            api_key=api_key,
+            base_url=api_base,
+            timeout=900,  # 15 minutes for reasoning models
+        )
     
     print(f"Calling {model} to generate paradigms...")
+    
+    # Check if this is a reasoning model (requires max_completion_tokens instead of max_tokens)
+    model_lower = model.lower()
+    OPENAI_REASONING_MODEL_PREFIXES = (
+        "o1-", "o1", "o3-", "o3", "o4-",
+        "gpt-5-", "gpt-5",
+        "gpt-oss-120b", "gpt-oss-20b",
+    )
+    is_reasoning_model = any(model_lower.startswith(prefix) for prefix in OPENAI_REASONING_MODEL_PREFIXES)
     
     create_kwargs = {
         "model": model,
@@ -521,9 +551,13 @@ async def generate_paradigms(
         ],
     }
     
-    # Temperature setting (gpt-5-mini supports custom, others use default 1.0)
-    if model == "gpt-5-mini" or not model.startswith("gpt-5"):
-        create_kwargs["temperature"] = temperature
+    # For reasoning models, use max_completion_tokens instead of max_tokens (if needed)
+    # Note: Reasoning models require max_completion_tokens, but we don't set it here
+    # to avoid adding new limits - let the API use its defaults
+    if not is_reasoning_model:
+        # Temperature setting (gpt-5-mini supports custom, others use default 1.0)
+        if model == "gpt-5-mini" or not model.startswith("gpt-5"):
+            create_kwargs["temperature"] = temperature
     
     response = client.chat.completions.create(**create_kwargs)
     response_text = response.choices[0].message.content.strip()

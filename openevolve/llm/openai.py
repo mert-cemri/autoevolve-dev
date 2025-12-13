@@ -38,12 +38,36 @@ class OpenAILLM(LLMInterface):
         # Set up API client
         # OpenAI client requires max_retries to be int, not None
         max_retries = self.retries if self.retries is not None else 0
-        self.client = openai.OpenAI(
-            api_key=self.api_key,
-            base_url=self.api_base,
-            timeout=self.timeout,
-            max_retries=max_retries,
-        )
+        
+        # Detect Azure OpenAI endpoint and use AzureOpenAI class if needed
+        is_azure = self.api_base and ".openai.azure.com" in self.api_base.lower()
+        
+        if is_azure:
+            # Parse Azure endpoint and API version
+            from urllib.parse import urlparse, parse_qs
+            
+            parsed_url = urlparse(self.api_base)
+            azure_endpoint = f"{parsed_url.scheme}://{parsed_url.netloc}"
+            
+            # Extract API version from query string or use default
+            query_params = parse_qs(parsed_url.query)
+            api_version = query_params.get("api-version", ["2024-12-01-preview"])[0]
+            
+            self.client = openai.AzureOpenAI(
+                azure_endpoint=azure_endpoint,
+                api_key=self.api_key,
+                api_version=api_version,
+                timeout=self.timeout,
+                max_retries=max_retries,
+            )
+        else:
+            # Standard OpenAI client
+            self.client = openai.OpenAI(
+                api_key=self.api_key,
+                base_url=self.api_base,
+                timeout=self.timeout,
+                max_retries=max_retries,
+            )
 
         # Only log unique models to reduce duplication
         if not hasattr(logger, "_initialized_models"):
@@ -66,7 +90,9 @@ class OpenAILLM(LLMInterface):
     ) -> str:
         """Generate text using a system message and conversational context"""
         # Prepare messages with system message
-        formatted_messages = [{"role": "system", "content": system_message}]
+        # Azure OpenAI doesn't allow None content, so use empty string if None
+        system_content = system_message if system_message is not None else ""
+        formatted_messages = [{"role": "system", "content": system_content}]
         formatted_messages.extend(messages)
 
         # Set up generation parameters
@@ -90,7 +116,7 @@ class OpenAILLM(LLMInterface):
         # Check if this is an OpenAI reasoning model
         model_lower = str(self.model).lower()
         api_base_lower = (self.api_base or "").lower()
-        #check for official OpenAI API endpoints
+        #check for official OpenAI API endpoints or Azure OpenAI
         is_openai_api = (
             api_base_lower.startswith("https://api.openai.com")
             or api_base_lower.startswith("https://eu.api.openai.com")
@@ -98,6 +124,7 @@ class OpenAILLM(LLMInterface):
             or api_base_lower.startswith("http://api.openai.com")  # Allow http for testing
             or api_base_lower.startswith("http://eu.api.openai.com")
             or api_base_lower.startswith("http://apac.api.openai.com")
+            or ".openai.azure.com" in api_base_lower  # Azure OpenAI endpoints
        )
 
         is_openai_reasoning_model = (

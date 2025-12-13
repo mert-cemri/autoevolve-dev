@@ -5,8 +5,9 @@ log_level: "INFO"
 
 # LLM configuration
 llm:
-  primary_model: "gpt-5"
-  api_base: "https://api.openai.com/v1"
+  primary_model: "gpt-5"  # Azure OpenAI deployment name
+  api_base: "https://east-docetl.openai.azure.com/openai/deployments/gpt-4.1?api-version=2024-12-01-preview"
+  # api_key: Set via OPENAI_API_KEY environment variable or uncomment and set here
   primary_model_weight: 1.0
   temperature: 0.7
   top_p: 0.95
@@ -62,8 +63,9 @@ database:
   enable_paradigm_breakthrough: true  # Enable breakthrough paradigm generation
   stagnation_window: 5                # Iterations to track for improvement rate
   stagnation_improvement_threshold: 0.01  # Minimum 1% improvement required over window
-  paradigm_model: "gpt-5-mini"        # Model for generating breakthrough ideas
-  # paradigm_api_key: uses OPENAI_API_KEY env var by default
+  paradigm_model: "gpt-5-mini"            # Azure OpenAI deployment name for generating breakthrough ideas
+  paradigm_api_base: "https://east-docetl.openai.azure.com/openai/deployments/gpt-4.1?api-version=2024-12-01-preview"
+  # paradigm_api_key: Set via OPENAI_API_KEY environment variable or uncomment and set here
   
   # Error Retry: Automatically retries failed generations/evaluations
   enable_error_retry: true            # Enable automatic error retry

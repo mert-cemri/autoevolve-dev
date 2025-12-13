@@ -45,6 +45,8 @@ database:
   stagnation_improvement_threshold: 0.01
   stagnation_paradigm_samples: 3
   paradigm_model: "gpt-5-mini"
+  # paradigm_api_key: "sk-proj-..."  # Optional: separate key for paradigm generation
+  # paradigm_api_base: "https://api.openai.com/v1"  # Optional: separate base URL
 
   # === ERROR RETRY ===
   # Retries failed generations/evaluations with error context
@@ -74,6 +76,31 @@ database:
 | Paradigm Breakthrough | `enable_paradigm_breakthrough: true` | LLM generates breakthrough ideas on stagnation |
 | Error Retry | `enable_error_retry: true` | Auto-retry failed generations (2 retries = 3 attempts) |
 | Adaptive Search | `use_adaptive_search: true` | Dynamic exploration/exploitation ratio |
+
+### API Key Configuration
+
+**Paradigm Generation (Stagnation):**
+- Uses `paradigm_api_key` from config (if set) OR `OPENAI_API_KEY` env var
+- Uses `paradigm_api_base` from config (default: `"https://api.openai.com/v1"`)
+- Model: `paradigm_model` (default: `"gpt-5-mini"`)
+
+**Main Evolution Model:**
+- Uses `api_key` from `llm` config (if set) OR `OPENAI_API_KEY` env var
+- Uses `api_base` from `llm` config (if set) OR `OPENAI_API_BASE` env var
+- Model: `primary_model` or `models` array
+
+**By default, both use the same `OPENAI_API_KEY` environment variable.** To use different keys:
+
+```yaml
+llm:
+  primary_model: "gpt-5"
+  api_key: "sk-proj-MAIN_KEY"  # For evolution
+  
+database:
+  enable_paradigm_breakthrough: true
+  paradigm_model: "gpt-5-mini"
+  paradigm_api_key: "sk-proj-PARADIGM_KEY"  # For stagnation ideas
+```
 
 ---
 
