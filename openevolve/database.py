@@ -178,7 +178,32 @@ class ProgramDatabase:
 
         # Feature scaling infrastructure
         self.feature_stats: Dict[str, Dict[str, Union[float, float, List[float]]]] = {}
-        self.feature_scaling_method: str = "minmax"  # Options: minmax, zscore, percentile
+        self.feature_scaling_method: str = getattr(config, "feature_scaling_method", "minmax")  # Options: minmax, percentile
+
+        # Adaptive binning infrastructure
+        self.use_adaptive_binning: bool = getattr(config, "use_adaptive_binning", False)
+        self.adaptive_binning_interval: int = getattr(config, "adaptive_binning_interval", 20)
+        self.adaptive_binning_min_activity: int = getattr(config, "adaptive_binning_min_activity", 10)
+        self.track_failed_attempts_in_activity: bool = getattr(config, "track_failed_attempts_in_activity", True)
+        
+        # Fitness comparison parameters
+        self.allow_equal_fitness_replacement: bool = getattr(config, "allow_equal_fitness_replacement", False)
+        
+        # Per-island, per-dimension boundaries (for adaptive binning)
+        # Format: {island_idx: {dimension: [boundary_0, boundary_1, ..., boundary_N]}}
+        self.feature_boundaries: Dict[int, Dict[str, List[float]]] = {}
+        
+        # Per-island, per-dimension activity tracking
+        # Format: {island_idx: {dimension: {bin_idx: count}}}
+        self.bin_activity: Dict[int, Dict[str, Dict[int, int]]] = {}
+        
+        # Per-island, per-dimension last rebinning iteration
+        # Format: {island_idx: {dimension: last_iteration}}
+        self.last_rebinning_iteration: Dict[int, Dict[str, int]] = {}
+        
+        # Per-island, per-dimension min/max range (for initial state and boundary calculation)
+        # Format: {island_idx: {dimension: (min_value, max_value)}}
+        self.feature_ranges: Dict[int, Dict[str, Tuple[float, float]]] = {}
 
         # Per-dimension bins support
         if hasattr(config, "feature_bins") and isinstance(config.feature_bins, dict):
@@ -241,10 +266,7 @@ class ProgramDatabase:
 
         self.programs[program.id] = program
 
-        # Calculate feature coordinates for MAP-Elites
-        feature_coords = self._calculate_feature_coords(program)
-
-        # Determine target island
+        # Determine target island first (needed for adaptive binning)
         # If target_island is not specified and program has a parent, inherit parent's island
         if target_island is None and program.parent_id:
             parent = self.programs.get(program.parent_id)
@@ -273,6 +295,10 @@ class ProgramDatabase:
             island_idx = self.current_island
 
         island_idx = island_idx % len(self.islands)  # Ensure valid island
+
+        # Calculate feature coordinates for MAP-Elites using the correct island_idx
+        # This ensures adaptive binning uses the correct boundaries for this island
+        feature_coords = self._calculate_feature_coords(program, island_idx=island_idx)
 
         # Novelty check before adding
         if not self._is_novel(program.id, island_idx):
@@ -317,14 +343,19 @@ class ProgramDatabase:
                     )
                     # Remove program from database since it doesn't replace anything
                     # This prevents accumulation of programs that don't contribute to MAP-Elites
-                    # if program.id in self.programs:
-                    #     del self.programs[program.id]
-                    # # Also remove from island set and archive if present
-                    # self.islands[island_idx].discard(program.id)
-                    # self.archive.discard(program.id)
-                    # logger.debug(f"Removed program {program.id} from database (did not replace MAP-Elites cell)")
-
-                    #return program.id  # Early return since program wasn't added
+                    if program.id in self.programs:
+                        del self.programs[program.id]
+                    # Also remove from island set and archive if present
+                    self.islands[island_idx].discard(program.id)
+                    self.archive.discard(program.id)
+                    logger.debug(f"Removed program {program.id} from database (did not replace MAP-Elites cell)")
+                    
+                    # Track failed attempt with lower weight (0.5) to show model is trying this bin
+                    # This helps identify bins that need rebinning even if they're not successfully occupied
+                    if self.use_adaptive_binning and self.track_failed_attempts_in_activity:
+                        self._track_bin_activity(island_idx, feature_coords, weight=0.5)
+                    
+                    return program.id  # Early return since program wasn't added
 
         if should_replace:
             # Log significant MAP-Elites events
@@ -375,8 +406,19 @@ class ProgramDatabase:
 
             island_feature_map[feature_key] = program.id
 
-        # Add to island
-        self.islands[island_idx].add(program.id)
+            # Add to island set only when program actually replaces/occupies a MAP-Elites cell
+            self.islands[island_idx].add(program.id)
+            
+            # Track bin activity and feature ranges for adaptive binning
+            if self.use_adaptive_binning:
+                self._track_bin_activity(island_idx, feature_coords)
+                self._update_feature_ranges(island_idx, program)
+                print("--------------------------------TRACKING ADAPTIVE BINNING--------------------------------")
+                print(f"island_idx: {island_idx}")
+                print(f"feature_coords: {feature_coords}")
+                print(f"self.bin_activity: {self.bin_activity}")
+                print(f"self.feature_ranges: {self.feature_ranges}")
+                print()
 
         # Track which island this program belongs to
         program.metadata["island"] = island_idx
@@ -700,6 +742,12 @@ class ProgramDatabase:
             "island_generations": self.island_generations,
             "last_migration_generation": self.last_migration_generation,
             "feature_stats": self._serialize_feature_stats(),
+            "feature_boundaries": self.feature_boundaries,
+            "bin_activity": {island: {dim: dict(activity) for dim, activity in dims.items()} 
+                            for island, dims in self.bin_activity.items()},
+            "last_rebinning_iteration": self.last_rebinning_iteration,
+            "feature_ranges": {island: {dim: list(range_tuple) for dim, range_tuple in dims.items()}
+                              for island, dims in self.feature_ranges.items()},
         }
 
         with open(os.path.join(save_path, "metadata.json"), "w") as f:
@@ -746,6 +794,38 @@ class ProgramDatabase:
             logger.info(f"Loaded database metadata with last_iteration={self.last_iteration}")
             if self.feature_stats:
                 logger.info(f"Loaded feature_stats for {len(self.feature_stats)} dimensions")
+            
+            # Load adaptive binning data
+            feature_boundaries_data = metadata.get("feature_boundaries", {})
+            # Ensure feature_boundaries is a dict (handle case where it might be a list from old format)
+            if isinstance(feature_boundaries_data, dict):
+                self.feature_boundaries = {int(island): {dim: list(boundaries) for dim, boundaries in dims.items()}
+                                          for island, dims in feature_boundaries_data.items()}
+            else:
+                # If it's not a dict (e.g., list from old format), initialize as empty dict
+                logger.warning(f"feature_boundaries is not a dict (type: {type(feature_boundaries_data)}), initializing as empty dict")
+                self.feature_boundaries = {}
+            bin_activity_data = metadata.get("bin_activity", {})
+            if isinstance(bin_activity_data, dict):
+                self.bin_activity = {int(island): {dim: {int(bin_idx): count for bin_idx, count in activity.items()}
+                                                  for dim, activity in dims.items()}
+                                    for island, dims in bin_activity_data.items()}
+            else:
+                self.bin_activity = {}
+            last_rebinning_data = metadata.get("last_rebinning_iteration", {})
+            # Ensure last_rebinning_iteration is a dict (handle case where it might be a list from old format)
+            if isinstance(last_rebinning_data, dict):
+                self.last_rebinning_iteration = {int(island): {dim: int(iteration) for dim, iteration in dims.items()}
+                                                 for island, dims in last_rebinning_data.items()}
+            else:
+                logger.warning(f"last_rebinning_iteration is not a dict (type: {type(last_rebinning_data)}), initializing as empty dict")
+                self.last_rebinning_iteration = {}
+            feature_ranges_data = metadata.get("feature_ranges", {})
+            if isinstance(feature_ranges_data, dict):
+                self.feature_ranges = {int(island): {dim: tuple(range_list) for dim, range_list in dims.items()}
+                                      for island, dims in feature_ranges_data.items()}
+            else:
+                self.feature_ranges = {}
 
         # Load programs
         programs_dir = os.path.join(path, "programs")
@@ -905,12 +985,13 @@ class ProgramDatabase:
         with open(program_path, "w") as f:
             json.dump(program_dict, f)
 
-    def _calculate_feature_coords(self, program: Program) -> List[int]:
+    def _calculate_feature_coords(self, program: Program, island_idx: Optional[int] = None) -> List[int]:
         """
         Calculate feature coordinates for the MAP-Elites grid
 
         Args:
             program: Program to calculate features for
+            island_idx: Island index (for adaptive binning)
 
         Returns:
             List of feature coordinates
@@ -923,18 +1004,26 @@ class ProgramDatabase:
             if dim in program.metrics:
                 # Use custom metric from evaluator
                 score = program.metrics[dim]
-                # Update stats and scale
-                self._update_feature_stats(dim, score)
-                scaled_value = self._scale_feature_value(dim, score)
-                num_bins = self.feature_bins_per_dim.get(dim, self.feature_bins)
-                bin_idx = int(scaled_value * num_bins)
-                bin_idx = max(0, min(num_bins - 1, bin_idx))
+                # Check if adaptive binning is enabled and boundaries exist
+                if (self.use_adaptive_binning and island_idx is not None and
+                    island_idx in self.feature_boundaries and
+                    dim in self.feature_boundaries[island_idx]):
+                    boundaries = self.feature_boundaries[island_idx][dim]
+                    bin_idx = self._get_bin_for_value_with_boundaries(float(score), boundaries)
+                else:
+                    # Update stats and scale
+                    self._update_feature_stats(dim, score)
+                    scaled_value = self._scale_feature_value(dim, score)
+                    num_bins = self.feature_bins_per_dim.get(dim, self.feature_bins)
+                    bin_idx = int(scaled_value * num_bins)
+                    bin_idx = max(0, min(num_bins - 1, bin_idx))
+                
                 coords.append(bin_idx)
             # PRIORITY 2: Fall back to built-in features if not in metrics
             elif dim == "complexity":
                 # Use code length as complexity measure
                 complexity = len(program.code)
-                bin_idx = self._calculate_complexity_bin(complexity)
+                bin_idx = self._calculate_complexity_bin(complexity, island_idx=island_idx)
                 coords.append(bin_idx)
             elif dim == "diversity":
                 # Use cached diversity calculation with reference set
@@ -942,7 +1031,7 @@ class ProgramDatabase:
                     bin_idx = 0
                 else:
                     diversity = self._get_cached_diversity(program)
-                    bin_idx = self._calculate_diversity_bin(diversity)
+                    bin_idx = self._calculate_diversity_bin(diversity, island_idx=island_idx)
                 coords.append(bin_idx)
             elif dim == "score":
                 # Use average of numeric metrics
@@ -973,16 +1062,32 @@ class ProgramDatabase:
         )
         return coords
 
-    def _calculate_complexity_bin(self, complexity: int) -> int:
+    def _calculate_complexity_bin(self, complexity: int, island_idx: Optional[int] = None) -> int:
         """
         Calculate the bin index for a given complexity value using feature scaling.
 
         Args:
             complexity: The complexity value (code length)
+            island_idx: Island index (for adaptive binning)
 
         Returns:
             Bin index in range [0, self.feature_bins - 1]
         """
+        # Check if adaptive binning is enabled and boundaries exist
+        if (self.use_adaptive_binning and island_idx is not None and
+            island_idx in self.feature_boundaries and
+            "complexity" in self.feature_boundaries[island_idx]):
+            boundaries = self.feature_boundaries[island_idx]["complexity"]
+            num_bins_expected = self.feature_bins_per_dim.get("complexity", self.feature_bins)
+            num_bins_actual = len(boundaries) - 1
+            
+            if num_bins_actual != num_bins_expected:
+                logger.warning(f"Complexity boundaries have {num_bins_actual} bins but expected {num_bins_expected}")
+            bin_idx = self._get_bin_for_value_with_boundaries(float(complexity), boundaries)
+            if bin_idx >= num_bins_actual:
+                logger.error(f"Complexity bin_idx {bin_idx} >= num_bins {num_bins_actual}, value={complexity}, boundaries={boundaries}")
+            return bin_idx
+        
         # Update feature statistics
         self._update_feature_stats("complexity", float(complexity))
 
@@ -1000,16 +1105,31 @@ class ProgramDatabase:
 
         return bin_idx
 
-    def _calculate_diversity_bin(self, diversity: float) -> int:
+    def _calculate_diversity_bin(self, diversity: float, island_idx: Optional[int] = None) -> int:
         """
         Calculate the bin index for a given diversity value using feature scaling.
 
         Args:
             diversity: The average fast code diversity to other programs
+            island_idx: Island index (for adaptive binning)
 
         Returns:
             Bin index in range [0, self.feature_bins - 1]
         """
+        # Check if adaptive binning is enabled and boundaries exist
+        if (self.use_adaptive_binning and island_idx is not None and
+            island_idx in self.feature_boundaries and
+            "diversity" in self.feature_boundaries[island_idx]):
+            boundaries = self.feature_boundaries[island_idx]["diversity"]
+            num_bins_expected = self.feature_bins_per_dim.get("diversity", self.feature_bins)
+            num_bins_actual = len(boundaries) - 1
+            if num_bins_actual != num_bins_expected:
+                logger.warning(f"Diversity boundaries have {num_bins_actual} bins but expected {num_bins_expected}")
+            bin_idx = self._get_bin_for_value_with_boundaries(diversity, boundaries)
+            if bin_idx >= num_bins_actual:
+                logger.error(f"Diversity bin_idx {bin_idx} >= num_bins {num_bins_actual}, value={diversity}, boundaries={boundaries}")
+            return bin_idx
+        
         # Update feature statistics
         self._update_feature_stats("diversity", diversity)
 
@@ -1840,7 +1960,7 @@ class ProgramDatabase:
             remaining_slots = n - len(inspirations)
 
             # Try to sample from different feature cells within the island
-            feature_coords = self._calculate_feature_coords(parent)
+            feature_coords = self._calculate_feature_coords(parent, island_idx=parent_island)
             nearby_programs = []
 
             # Create a mapping of feature cells to island programs for efficient lookup
@@ -1848,7 +1968,7 @@ class ProgramDatabase:
             for prog_id in island_program_ids:
                 if prog_id in self.programs:
                     prog = self.programs[prog_id]
-                    prog_coords = self._calculate_feature_coords(prog)
+                    prog_coords = self._calculate_feature_coords(prog, island_idx=parent_island)
                     cell_key = self._feature_coords_to_key(prog_coords)
                     island_feature_map[cell_key] = prog_id
 
@@ -1984,6 +2104,697 @@ class ProgramDatabase:
 
         # Clean up any stale island best program references after removal
         self._cleanup_stale_island_bests()
+
+    # Adaptive binning methods
+    def _track_bin_activity(self, island_idx: int, feature_coords: List[int], weight: float = 1.0) -> None:
+        """
+        Track bin activity for adaptive binning
+        
+        Args:
+            island_idx: Island index
+            feature_coords: Feature coordinates (bin indices) for each dimension
+            weight: Weight for this activity (1.0 for successful placements, 0.5 for failed attempts)
+        """
+        if island_idx not in self.bin_activity:
+            self.bin_activity[island_idx] = {}
+        
+        for i, dim in enumerate(self.config.feature_dimensions):
+            if dim not in self.bin_activity[island_idx]:
+                self.bin_activity[island_idx][dim] = {}
+            
+            bin_idx = feature_coords[i]
+            self.bin_activity[island_idx][dim][bin_idx] = \
+                self.bin_activity[island_idx][dim].get(bin_idx, 0) + weight
+    
+    def _get_raw_feature_value(self, program: Program, dimension: str) -> float:
+        """
+        Get raw feature value for a program and dimension
+        
+        Args:
+            program: Program to get feature value for
+            dimension: Feature dimension name
+            
+        Returns:
+            Raw feature value
+        """
+        # Check if custom metric from evaluator
+        if dimension in program.metrics:
+            return float(program.metrics[dimension])
+        
+        # Built-in features
+        if dimension == "complexity":
+            return float(len(program.code))
+        elif dimension == "diversity":
+            return self._get_cached_diversity(program)
+        elif dimension == "score":
+            return get_fitness_score(program.metrics, self.config.feature_dimensions)
+        
+        # Fallback
+        return 0.0
+    
+    def _update_feature_ranges(self, island_idx: int, program: Program) -> None:
+        """
+        Update min/max feature ranges for an island
+        
+        Args:
+            island_idx: Island index
+            program: Program to incorporate into ranges
+        """
+        if island_idx not in self.feature_ranges:
+            self.feature_ranges[island_idx] = {}
+        
+        for dim in self.config.feature_dimensions:
+            value = self._get_raw_feature_value(program, dim)
+            
+            if dim not in self.feature_ranges[island_idx]:
+                # First program for this dimension
+                self.feature_ranges[island_idx][dim] = (value, value)
+            else:
+                # Expand range
+                min_val, max_val = self.feature_ranges[island_idx][dim]
+                self.feature_ranges[island_idx][dim] = (min(min_val, value), max(max_val, value))
+    
+    def _recalculate_feature_ranges(self, island_idx: int) -> None:
+        """
+        Recalculate feature ranges from scratch based on current programs in the island.
+        This is useful after rebinning when some programs may have been removed.
+        
+        Args:
+            island_idx: Island index
+        """
+        if island_idx not in self.islands or not self.islands[island_idx]:
+            # No programs in island, clear ranges
+            if island_idx in self.feature_ranges:
+                self.feature_ranges[island_idx] = {}
+            return
+        
+        # Initialize ranges for this island
+        if island_idx not in self.feature_ranges:
+            self.feature_ranges[island_idx] = {}
+        
+        # Collect all values for each dimension from current programs
+        logger.debug(f'Recalculating feature ranges for island {island_idx}')
+        logger.debug(f'Number of programs in island: {len(self.islands[island_idx])}')
+        for dim in self.config.feature_dimensions:
+            values = []
+            for program_id in self.islands[island_idx]:
+                if program_id in self.programs:
+                    value = self._get_raw_feature_value(self.programs[program_id], dim)
+                    values.append(value)
+            
+            logger.debug(f'  Dimension {dim}: {len(values)} values, range: {min(values) if values else "N/A"} to {max(values) if values else "N/A"}')
+            
+            if values:
+                old_range = self.feature_ranges[island_idx].get(dim)
+                new_range = (min(values), max(values))
+                self.feature_ranges[island_idx][dim] = new_range
+                logger.debug(f'  {dim}: old_range={old_range}, new_range={new_range}')
+            elif dim in self.feature_ranges[island_idx]:
+                # No programs left, but keep existing range (don't clear it)
+                pass
+    
+    def _print_island_bin_state(self, island_idx: int, dimension: str, boundaries: List[float], title: str = "") -> None:
+        """
+        Print the state of bins for an island and dimension, showing which bins are occupied
+        
+        Args:
+            island_idx: Island index
+            dimension: Feature dimension
+            boundaries: List of bin boundaries
+            title: Optional title for the printout
+        """
+        if not boundaries or len(boundaries) < 2:
+            print(f"{title}No valid boundaries for island {island_idx}, dimension {dimension}")
+            return
+        
+        num_bins = len(boundaries) - 1
+        dim_idx = self.config.feature_dimensions.index(dimension)
+        
+        # Get occupied bins from feature map
+        occupied_bins = {}
+        # island_feature_maps is a list, not a dict, so use indexing
+        if island_idx < len(self.island_feature_maps):
+            island_feature_map = self.island_feature_maps[island_idx]
+        else:
+            island_feature_map = {}
+        
+        for feature_key, program_id in island_feature_map.items():
+            coords = [int(x) for x in feature_key.split("-")]
+            if dim_idx < len(coords):
+                bin_idx = coords[dim_idx]
+                if bin_idx not in occupied_bins:
+                    occupied_bins[bin_idx] = []
+                occupied_bins[bin_idx].append(program_id)
+        
+        print(f"\n{'='*80}")
+        print(f"{title}Island {island_idx}, Dimension: {dimension}")
+        print(f"{'='*80}")
+        print(f"Total bins: {num_bins}")
+        print(f"Occupied bins: {len(occupied_bins)}")
+        print(f"\nBin details:")
+        print(f"{'Bin':<6} {'Range':<30} {'Occupied':<10} {'Program IDs'}")
+        print(f"{'-'*80}")
+        
+        for bin_idx in range(num_bins):
+            bin_start = boundaries[bin_idx]
+            bin_end = boundaries[bin_idx + 1]
+            range_str = f"[{bin_start:.2f}, {bin_end:.2f})"
+            is_occupied = bin_idx in occupied_bins
+            occupied_str = "Yes" if is_occupied else "No"
+            program_ids_str = ", ".join(occupied_bins.get(bin_idx, [])) if is_occupied else "-"
+            print(f"{bin_idx:<6} {range_str:<30} {occupied_str:<10} {program_ids_str}")
+        
+        print(f"{'='*80}\n")
+    
+    def check_and_rebin(self, iteration: int) -> None:
+        """
+        Check if rebinning is needed and perform it if criteria are met.
+        Called periodically (e.g., after each batch).
+        
+        Args:
+            iteration: Current iteration number
+        """
+        if not self.use_adaptive_binning:
+            return
+        
+        print("feature dimensions: ", self.config.feature_dimensions)
+        print('iteration: ', iteration)
+        # Check each island independently
+        for island_idx in range(self.config.num_islands):
+            # First, collect all dimensions that need rebinning for this island
+            # This ensures we rebin all dimensions together to maintain consistency
+            dimensions_to_rebin = []
+            for dim in self.config.feature_dimensions:
+                if self._should_rebin(island_idx, dim, iteration):
+                    dimensions_to_rebin.append(dim)
+            
+            # Rebin all dimensions that need it
+            # Note: We rebin them sequentially, but each uses the current state
+            # which is acceptable since each dimension's rebinning is independent
+            print('dimensions_to_rebin: ', dimensions_to_rebin)
+            if dimensions_to_rebin:
+                for dim in dimensions_to_rebin:
+                    logger.info(
+                        f"Rebinning island {island_idx}, dimension {dim} at iteration {iteration}"
+                    )
+                    self._rebin_island_dimension(island_idx, dim, iteration)
+                
+                # Reset activity for ALL dimensions after rebinning any dimension
+                # This is because rebinning changes program distribution, affecting activity patterns
+                # in all dimensions, not just the rebinned one
+                if island_idx not in self.bin_activity:
+                    self.bin_activity[island_idx] = {}
+                for dim in self.config.feature_dimensions:
+                    self.bin_activity[island_idx][dim] = {}
+                logger.info(
+                    f"Reset bin activity for all dimensions in island {island_idx} after rebinning"
+                )
+    
+    def _should_rebin(self, island_idx: int, dimension: str, iteration: int) -> bool:
+        """
+        Check if rebinning criteria are met for an island and dimension
+        
+        Args:
+            island_idx: Island index
+            dimension: Feature dimension
+            iteration: Current iteration
+            
+        Returns:
+            True if rebinning should occur
+        """
+        print("dimension: ", dimension)
+        print('iteration: ', iteration)
+        print('island_idx: ', island_idx)
+        # Check if we have enough total bins (minimum 4 for middle case)
+        num_bins = self.feature_bins_per_dim.get(dimension, self.feature_bins)
+        if num_bins < 4:
+            return False
+        print('num_bins: ', num_bins)
+        
+        # Check interval - scale by number of islands to allow more time for activity accumulation
+        last_rebin = self.last_rebinning_iteration.get(island_idx, {}).get(dimension, -1)
+        effective_interval = self.adaptive_binning_interval
+        #if iteration - last_rebin < effective_interval:
+        #    return False
+        print('last_rebin: ', last_rebin)
+        print('effective_interval (interval * num_islands): ', effective_interval)
+
+        # Check minimum activity
+        activity = self.bin_activity.get(island_idx, {}).get(dimension, {})
+        print('activity: ', activity)
+        total_activity = sum(activity.values())
+        print('total_activity: ', total_activity)
+        if total_activity < self.adaptive_binning_min_activity:
+            return False
+        
+        # Find top 20% contiguous region
+        start, end, top_20_count = self._find_top_20_contiguous_region(island_idx, dimension)
+        print('top_20_count: ', top_20_count)
+        print('start: ', start)
+        print('end: ', end)
+        # Calculate activities
+        top_20_activity = sum(
+            activity.get(i, 0) for i in range(start, end + 1)
+        )
+        remaining_activity = total_activity - top_20_activity
+        print('top_20_activity: ', top_20_activity)
+        print('remaining_activity: ', remaining_activity)
+        return top_20_activity > remaining_activity
+    
+    def _find_top_20_contiguous_region(
+        self, island_idx: int, dimension: str
+    ) -> Tuple[int, int, int]:
+        """
+        Find the contiguous sequence of top 20% bins with highest activity
+        
+        Args:
+            island_idx: Island index
+            dimension: Feature dimension
+            
+        Returns:
+            (start_bin, end_bin, top_20_count) inclusive, where top_20_count is the number of bins in the top 20% region
+        """
+        num_bins = self.feature_bins_per_dim.get(dimension, self.feature_bins)
+        top_20_count = max(1, int(num_bins * 0.2))
+        
+        activity = self.bin_activity.get(island_idx, {}).get(dimension, {})
+        
+        # Try all possible contiguous sequences
+        best_activity = -1
+        best_start = 0
+        best_end = top_20_count - 1
+        
+        for start in range(num_bins - top_20_count + 1):
+            end = start + top_20_count - 1
+            total_activity = sum(activity.get(i, 0) for i in range(start, end + 1))
+            if total_activity > best_activity:
+                best_activity = total_activity
+                best_start = start
+                best_end = end
+        
+        return (best_start, best_end, top_20_count)
+    
+    def _rebin_island_dimension(self, island_idx: int, dimension: str, iteration: int) -> None:
+        """
+        Rebin an island's dimension and reassign all programs
+        
+        Args:
+            island_idx: Island index
+            dimension: Feature dimension
+            iteration: Current iteration
+        """
+        # Initialize boundaries with uniform bins if this is the first rebinning
+        if (island_idx not in self.feature_boundaries or 
+            dimension not in self.feature_boundaries[island_idx]):
+            # First time rebinning this dimension - initialize with uniform boundaries
+            uniform_boundaries = self._get_uniform_boundaries(island_idx, dimension)
+            if island_idx not in self.feature_boundaries:
+                self.feature_boundaries[island_idx] = {}
+            self.feature_boundaries[island_idx][dimension] = uniform_boundaries
+            print(f'Initialized uniform boundaries for island {island_idx}, dimension {dimension}: {uniform_boundaries}')
+        
+        # Print old boundaries
+        old_boundaries = self.feature_boundaries[island_idx][dimension]
+        print(f'Old_boundaries for island {island_idx}, dimension {dimension}: {old_boundaries}')
+        
+        # Calculate new boundaries
+        new_boundaries = self._rebin_dimension_contiguous(island_idx, dimension)
+        print('New_boundaries: ', new_boundaries)
+        
+        if not new_boundaries:
+            logger.warning(f"Failed to calculate boundaries for island {island_idx}, dimension {dimension}")
+            return
+        
+        # Print old state before reassignment
+        if old_boundaries:
+            self._print_island_bin_state(island_idx, dimension, old_boundaries, "BEFORE REBINNING - ")
+        else:
+            print(f"\nBEFORE REBINNING - No old boundaries to display for island {island_idx}, dimension {dimension}\n")
+        
+        # Store new boundaries
+        if island_idx not in self.feature_boundaries:
+            self.feature_boundaries[island_idx] = {}
+        self.feature_boundaries[island_idx][dimension] = new_boundaries
+        
+        # Reassign all programs in the island
+        print('Reassigning programs after rebinning')
+        self._reassign_programs_after_rebinning(island_idx, dimension)
+        
+        # Print new state after reassignment
+        self._print_island_bin_state(island_idx, dimension, new_boundaries, "AFTER REBINNING - ")
+        
+        # Update last rebinning iteration
+        # Note: Activity reset is now done for all dimensions together in check_and_rebin()
+        # after all rebinning for an island is complete
+        if island_idx not in self.last_rebinning_iteration:
+            self.last_rebinning_iteration[island_idx] = {}
+        self.last_rebinning_iteration[island_idx][dimension] = iteration
+        
+        logger.info(
+            f"Rebinning complete for island {island_idx}, dimension {dimension}. "
+            f"New boundaries: {new_boundaries}"
+        )
+    
+    def _rebin_dimension_contiguous(self, island_idx: int, dimension: str) -> List[float]:
+        """
+        Calculate new bin boundaries based on top 20% contiguous region location
+        
+        Args:
+            island_idx: Island index
+            dimension: Feature dimension
+            
+        Returns:
+            List of boundaries [boundary_0, boundary_1, ..., boundary_N] for num_bins bins
+        """
+        num_bins = self.feature_bins_per_dim.get(dimension, self.feature_bins)
+        
+        # Get feature range
+        if island_idx not in self.feature_ranges or dimension not in self.feature_ranges[island_idx]:
+            # No range yet, use uniform bins
+            return self._get_uniform_boundaries(island_idx, dimension)
+        
+        min_val, max_val = self.feature_ranges[island_idx][dimension]
+        if min_val == max_val:
+            # All values are the same
+            return [min_val] * (num_bins + 1)
+        
+        # Find top 20% contiguous region
+        start, end, top_20_count = self._find_top_20_contiguous_region(island_idx, dimension)
+        
+        # Get programs in top 20% bins to find their feature value range
+        # We need to use the OLD binning system (before rebinning) to find which programs
+        # are in the top 20% region. We can extract bin indices directly from feature_key.
+        island_feature_map = self.island_feature_maps[island_idx]
+        top_20_values = []
+        dim_idx = self.config.feature_dimensions.index(dimension)
+        
+        # Extract bin indices from feature keys (which use old binning)
+        for feature_key, program_id in island_feature_map.items():
+            if program_id in self.programs:
+                # Parse feature_key (format: "bin0-bin1-bin2" for multi-dimensional)
+                coords = [int(x) for x in feature_key.split("-")]
+                if dim_idx < len(coords):
+                    current_bin = coords[dim_idx]
+                    
+                    # If program is in top 20% region, collect its value
+                    if start <= current_bin <= end:
+                        program = self.programs[program_id]
+                        value = self._get_raw_feature_value(program, dimension)
+                        top_20_values.append(value)
+        
+        if not top_20_values:
+            # No programs in top 20% region, use uniform bins
+            return self._get_uniform_boundaries(island_idx, dimension)
+        
+        top_20_min = min(top_20_values)
+        top_20_max = max(top_20_values)
+        
+        # Check if all values in top 20% region are the same (would cause division by zero)
+        if top_20_min == top_20_max:
+            logger.warning(
+                f"All programs in top 20% region have same value ({top_20_min}) for island {island_idx}, "
+                f"dimension {dimension}. Using uniform boundaries as fallback."
+            )
+            return self._get_uniform_boundaries(island_idx, dimension)
+        
+        # Calculate bin allocation: 80% to active region, 20% to rest
+        # Use top_20_count to derive top_bins for consistency
+        # top_20_count is the number of bins in the top 20% region
+        # top_bins is the number of bins to allocate to the active region (80%)
+        top_bins = num_bins - top_20_count
+        bottom_bins = top_20_count
+        
+        # Safety check: ensure we have at least 1 bin for each region
+        if top_bins <= 0 or bottom_bins <= 0:
+            logger.warning(
+                f"Invalid bin allocation for island {island_idx}, dimension {dimension}: "
+                f"top_bins={top_bins}, bottom_bins={bottom_bins}, num_bins={num_bins}, top_20_count={top_20_count}. "
+                f"Using uniform boundaries as fallback."
+            )
+            return self._get_uniform_boundaries(island_idx, dimension)
+        
+        # Determine location and calculate boundaries
+        if start == 0:
+            print('Top Bin in Beginning')
+            # Beginning case: [top_region (80%), rest (20%, min 1)]
+            # bottom_bins = top_20_count >= 1, so no check needed
+            boundaries = []
+            # Top region boundaries (80% of bins) - from top_20_min to top_20_max
+            for i in range(top_bins + 1):
+                boundaries.append(top_20_min + (top_20_max - top_20_min) * i / top_bins)
+            # Bottom region boundaries (20% of bins) - from top_20_max to max_val
+            # Start from i=0 to include top_20_max (will be duplicate, removed by set())
+            for i in range(bottom_bins + 1):
+                boundaries.append(top_20_max + (max_val - top_20_max) * i / bottom_bins)
+            
+            # Remove duplicates and sort to ensure continuity
+            boundaries = sorted(set(boundaries))
+            
+            # Validate we have the correct number of boundaries (num_bins + 1)
+            expected_boundaries = num_bins + 1
+            if len(boundaries) != expected_boundaries:
+                logger.warning(
+                    f"Boundary count mismatch for island {island_idx}, dimension {dimension}: "
+                    f"expected {expected_boundaries}, got {len(boundaries)}. "
+                    f"Using uniform boundaries as fallback."
+                )
+                return self._get_uniform_boundaries(island_idx, dimension)
+            
+            return boundaries
+            
+        elif end == num_bins - 1:
+            print('Top Bin in End')
+            # End case: [rest (20%, min 1), top_region (80%)]
+            # bottom_bins = top_20_count >= 1, so no check needed
+            boundaries = []
+            # Bottom region boundaries (20% of bins) - from min_val to top_20_min
+            for i in range(bottom_bins + 1):
+                boundaries.append(min_val + (top_20_min - min_val) * i / bottom_bins)
+            # Top region boundaries (80% of bins) - from top_20_min to top_20_max
+            # Start from i=0 to include top_20_min (will be duplicate, removed by set())
+            for i in range(top_bins + 1):
+                boundaries.append(top_20_min + (top_20_max - top_20_min) * i / top_bins)
+            
+            # Remove duplicates and sort to ensure continuity
+            boundaries = sorted(set(boundaries))
+            
+            # Validate we have the correct number of boundaries (num_bins + 1)
+            expected_boundaries = num_bins + 1
+            if len(boundaries) != expected_boundaries:
+                logger.warning(
+                    f"Boundary count mismatch for island {island_idx}, dimension {dimension}: "
+                    f"expected {expected_boundaries}, got {len(boundaries)}. "
+                    f"Using uniform boundaries as fallback."
+                )
+                return self._get_uniform_boundaries(island_idx, dimension)
+            
+            return boundaries
+            
+        else:
+            print('Top Bin in Middle')
+            # Middle case: [before (min 1), middle (80%), after (min 1)]
+            middle_bins = top_bins  # Use the same value calculated above
+            remaining_bins = num_bins - middle_bins
+            
+            # Split remaining bins equally between left and right, with minimum 1 each
+            if remaining_bins < 2:
+                # Edge case: not enough bins for both sides, reduce middle
+                right_bins = 1
+                left_bins = 1
+                middle_bins = num_bins - 2
+            else:
+                # Split remaining bins as evenly as possible
+                left_bins = remaining_bins // 2
+                right_bins = remaining_bins - left_bins
+            
+            # Safety check: ensure all bin counts are positive
+            if left_bins <= 0 or right_bins <= 0 or middle_bins <= 0:
+                logger.warning(
+                    f"Invalid bin allocation for middle case (island {island_idx}, dimension {dimension}): "
+                    f"left_bins={left_bins}, right_bins={right_bins}, middle_bins={middle_bins}, num_bins={num_bins}. "
+                    f"Using uniform boundaries as fallback."
+                )
+                return self._get_uniform_boundaries(island_idx, dimension)
+            
+            boundaries = []
+            # Left region boundaries - from min_val to top_20_min
+            for i in range(left_bins + 1):
+                boundaries.append(min_val + (top_20_min - min_val) * i / left_bins)
+            # Middle region boundaries (80% of bins) - from top_20_min to top_20_max
+            # Start from i=0 to include top_20_min (will be duplicate, removed by set())
+            for i in range(middle_bins + 1):
+                boundaries.append(top_20_min + (top_20_max - top_20_min) * i / middle_bins)
+            # Right region boundaries - from top_20_max to max_val
+            # Start from i=0 to include top_20_max (will be duplicate, removed by set())
+            for i in range(right_bins + 1):
+                boundaries.append(top_20_max + (max_val - top_20_max) * i / right_bins)
+            
+            # Remove duplicates and sort to ensure continuity
+            boundaries = sorted(set(boundaries))
+            
+            # Validate we have the correct number of boundaries (num_bins + 1)
+            expected_boundaries = num_bins + 1
+            if len(boundaries) != expected_boundaries:
+                logger.warning(
+                    f"Boundary count mismatch for island {island_idx}, dimension {dimension}: "
+                    f"expected {expected_boundaries}, got {len(boundaries)}. "
+                    f"Using uniform boundaries as fallback."
+                )
+                return self._get_uniform_boundaries(island_idx, dimension)
+            
+            return boundaries
+    
+    def _get_uniform_boundaries(self, island_idx: int, dimension: str) -> List[float]:
+        """
+        Get uniform bin boundaries based on feature range
+        
+        Args:
+            island_idx: Island index
+            dimension: Feature dimension
+            
+        Returns:
+            List of uniform boundaries
+        """
+        num_bins = self.feature_bins_per_dim.get(dimension, self.feature_bins)
+        
+        if island_idx not in self.feature_ranges or dimension not in self.feature_ranges[island_idx]:
+            # No range, return default uniform boundaries from 0.0 to 1.0
+            boundaries = []
+            for i in range(num_bins + 1):
+                boundaries.append(0.0 + (1.0 - 0.0) * i / num_bins)
+            return boundaries
+        
+        min_val, max_val = self.feature_ranges[island_idx][dimension]
+        if min_val == max_val:
+            return [min_val] * (num_bins + 1)
+        
+        boundaries = []
+        for i in range(num_bins + 1):
+            boundaries.append(min_val + (max_val - min_val) * i / num_bins)
+        return boundaries
+    
+    def _get_bin_for_value_with_boundaries(self, value: float, boundaries: List[float]) -> int:
+        """
+        Find bin index for a value given boundaries
+        
+        Args:
+            value: Feature value
+            boundaries: List of boundaries [b0, b1, ..., bN] for N bins
+            
+        Returns:
+            Bin index in range [0, num_bins - 1]
+        """
+        num_bins = len(boundaries) - 1
+        
+        if num_bins <= 0:
+            logger.error(f"Invalid boundaries: {boundaries}, num_bins={num_bins}")
+            return 0
+        
+        # Find which bin the value falls into
+        for i in range(num_bins):
+            if boundaries[i] <= value < boundaries[i + 1]:
+                return i
+        
+        # Handle edge cases
+        if value < boundaries[0]:
+            logger.warning(f"Value {value} < min boundary {boundaries[0]}, clamping to bin 0")
+            return 0
+        if value >= boundaries[-1]:
+            # Value is at or above the last boundary, assign to last bin
+            return num_bins - 1
+        
+        # Should not reach here, but return 0 as fallback
+        return 0
+    
+    def _reassign_programs_after_rebinning(self, island_idx: int, dimension: str) -> None:
+        """
+        Reassign all programs in an island to new bins after rebinning
+        
+        Args:
+            island_idx: Island index
+            dimension: Feature dimension that was rebinned
+        """
+        island_feature_map = self.island_feature_maps[island_idx]
+        boundaries = self.feature_boundaries[island_idx][dimension]
+        dim_idx = self.config.feature_dimensions.index(dimension)
+        
+        # Temporary mapping: new_feature_key -> [program_ids]
+        temp_mapping: Dict[str, List[str]] = {}
+        
+        # Recalculate bins for all programs
+        print('Recalculating bins for all programs')
+        for old_feature_key, program_id in island_feature_map.items():
+            if program_id not in self.programs:
+                continue
+            
+            program = self.programs[program_id]
+            
+            # Parse old coordinates from feature_key to preserve other dimensions
+            old_coords = [int(x) for x in old_feature_key.split("-")]
+            
+            # Get raw feature value for rebinned dimension and calculate new bin
+            value = self._get_raw_feature_value(program, dimension)
+            new_bin = self._get_bin_for_value_with_boundaries(value, boundaries)
+            
+            # Create new coordinates: keep old bins for other dimensions, use new bin for rebinned dimension
+            new_coords = old_coords.copy()
+            if dim_idx < len(new_coords):
+                new_coords[dim_idx] = new_bin
+            else:
+                # Shouldn't happen, but handle gracefully
+                new_coords = self._calculate_feature_coords(program, island_idx=island_idx)
+                new_coords[dim_idx] = new_bin
+            
+            new_key = self._feature_coords_to_key(new_coords)
+            
+            if new_key not in temp_mapping:
+                temp_mapping[new_key] = []
+            temp_mapping[new_key].append(program_id)
+        
+        # Resolve collisions: keep program with highest fitness
+        print('Resolving collisions')
+        new_island_feature_map = {}
+        for new_key, program_ids in temp_mapping.items():
+            if len(program_ids) == 1:
+                # No collision
+                new_island_feature_map[new_key] = program_ids[0]
+            else:
+                print('Collision: ', program_ids, 'For key: ', new_key)
+                # Collision: keep best fitness
+                best_program_id = max(
+                    program_ids,
+                    key=lambda pid: get_fitness_score(
+                        self.programs[pid].metrics, self.config.feature_dimensions
+                    )
+                )
+                new_island_feature_map[new_key] = best_program_id
+                
+                # Remove other programs from island and archive
+                # Also remove from self.programs if not the best program
+                for pid in program_ids:
+                    if pid != best_program_id:
+                        self.islands[island_idx].discard(pid)
+                        self.archive.discard(pid)
+                        # Remove from self.programs if not the best program
+                        if pid != self.best_program_id and pid in self.programs:
+                            del self.programs[pid]
+                        logger.debug(
+                            f"Removed program {pid} from island {island_idx} after rebinning collision"
+                        )
+        
+        # Update island feature map
+        self.island_feature_maps[island_idx] = new_island_feature_map
+        
+        # Update island set to match feature map
+        self.islands[island_idx] = set(new_island_feature_map.values())
+        
+        # NOTE: We do NOT recalculate feature ranges after rebinning
+        # Ranges represent historical min/max values seen, not just current population
+        # Rebinning redistributes bins, but the actual feature value distribution should be preserved
+        # If we recalculated ranges, they would collapse when programs are removed due to collisions
+        # This would cause future rebinning to use incorrect ranges
+        print(f'Preserving historical feature ranges (island {island_idx} has {len(self.islands[island_idx])} programs after rebinning)')
+        print(f'Current feature ranges: {self.feature_ranges.get(island_idx, {})}')
 
     # Island management methods
     def set_current_island(self, island_idx: int) -> None:

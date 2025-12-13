@@ -1396,6 +1396,9 @@ class ProcessParallelController:
                             self.database.migrate_programs()
                             self.database.log_island_status()
 
+                        # Check and perform adaptive binning if needed
+                        self.database.check_and_rebin(completed_iteration)
+
                 # Handle regular SerializableResult
                 elif result.error:
                     logger.warning(f"Iteration {completed_iteration} error: {result.error}")
@@ -1463,6 +1466,9 @@ class ProcessParallelController:
                         logger.info(f"Performing migration at iteration {completed_iteration}")
                         self.database.migrate_programs()
                         self.database.log_island_status()
+
+                    # Check and perform adaptive binning if needed
+                    self.database.check_and_rebin(completed_iteration)
 
                     # Log progress (mark if used paradigms - check iteration_paradigm_map for accurate tracking)
                     paradigm_marker = ""
