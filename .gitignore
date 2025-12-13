@@ -65,3 +65,6 @@ problems
 
 # NFS temp files
 .nfs*
+
+# Shell scripts with API keys
+examples/alphaevolve_math_problems/run_*.sh

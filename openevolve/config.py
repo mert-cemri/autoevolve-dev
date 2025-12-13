@@ -393,10 +393,23 @@ class Config:
     early_stopping_metric: str = "combined_score"
 
     @classmethod
+    def _expand_env_vars(cls, obj: Any) -> Any:
+        """Recursively expand ${VAR} environment variables in config values"""
+        if isinstance(obj, dict):
+            return {k: cls._expand_env_vars(v) for k, v in obj.items()}
+        elif isinstance(obj, list):
+            return [cls._expand_env_vars(v) for v in obj]
+        elif isinstance(obj, str):
+            return os.path.expandvars(obj)
+        return obj
+
+    @classmethod
     def from_yaml(cls, path: Union[str, Path]) -> "Config":
         """Load configuration from a YAML file"""
         with open(path, "r") as f:
             config_dict = yaml.safe_load(f)
+        # Expand environment variables (supports ${VAR} syntax)
+        config_dict = cls._expand_env_vars(config_dict)
         return cls.from_dict(config_dict)
 
     @classmethod
