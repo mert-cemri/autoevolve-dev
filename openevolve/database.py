@@ -297,6 +297,35 @@ class ProgramDatabase:
                 # Program exists, compare fitness
                 should_replace = self._is_better(program, self.programs[existing_program_id])
 
+                # Log when program is not replaced (same format as replacement logging)
+                if not should_replace:
+                    coords_dict = {
+                        self.config.feature_dimensions[i]: feature_coords[i]
+                        for i in range(len(feature_coords))
+                    }
+                    existing_program = self.programs[existing_program_id]
+                    new_fitness = get_fitness_score(program.metrics, self.config.feature_dimensions)
+                    existing_fitness = get_fitness_score(
+                        existing_program.metrics, self.config.feature_dimensions
+                    )
+                    logger.info(
+                        "Island %d MAP-Elites cell not replaced: %s (fitness: %.3f <= %.3f)",
+                        island_idx,
+                        coords_dict,
+                        new_fitness,
+                        existing_fitness,
+                    )
+                    # Remove program from database since it doesn't replace anything
+                    # This prevents accumulation of programs that don't contribute to MAP-Elites
+                    # if program.id in self.programs:
+                    #     del self.programs[program.id]
+                    # # Also remove from island set and archive if present
+                    # self.islands[island_idx].discard(program.id)
+                    # self.archive.discard(program.id)
+                    # logger.debug(f"Removed program {program.id} from database (did not replace MAP-Elites cell)")
+
+                    #return program.id  # Early return since program wasn't added
+
         if should_replace:
             # Log significant MAP-Elites events
             coords_dict = {

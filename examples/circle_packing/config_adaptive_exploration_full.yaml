@@ -44,6 +44,7 @@ database:
   elite_selection_ratio: 0.3
   exploration_ratio: 0.2
   exploitation_ratio: 0.7
+  feature_bins: 10 
 
   # Adaptive exploration settings
   use_adaptive_search: true
