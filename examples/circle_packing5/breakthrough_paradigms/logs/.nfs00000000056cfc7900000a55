@@ -1,0 +1,22 @@
+2025-11-30 23:18:55 | INIT | Stagnation monitoring initialized | Window: 5 | Threshold: 1.00%
+2025-11-30 23:21:14 | CHECK | Iteration 1 | Best score: 0.827324 | Iteration score: 0.827324 | History: [0.827324] | Building history (1/5)
+2025-11-30 23:21:21 | CHECK | Iteration 2 | Best score: 0.827324 | Iteration score: 0.068008 | History: [0.827324, 0.827324] | Building history (2/5)
+2025-11-30 23:21:31 | CHECK | Iteration 4 | Best score: 0.827324 | Iteration score: 0.000000 | History: [0.827324, 0.827324, 0.827324] | Building history (3/5)
+2025-11-30 23:23:15 | CHECK | Iteration 3 | Best score: 0.827324 | Iteration score: 0.579103 | History: [0.827324, 0.827324, 0.827324, 0.827324] | Building history (4/5)
+2025-11-30 23:24:22 | CHECK | Iteration 6 | Best score: 0.891741 | Iteration score: 0.891741 | History: [0.827324, 0.827324, 0.827324, 0.827324, 0.891741] | Improvement rate: 7.79% | Stagnant: False
+2025-11-30 23:24:31 | CHECK | Iteration 5 | Best score: 0.891741 | Iteration score: 0.000000 | History: [0.827324, 0.827324, 0.827324, 0.891741, 0.891741] | Improvement rate: 7.79% | Stagnant: False
+2025-11-30 23:24:51 | CHECK | Iteration 7 | Best score: 0.948719 | Iteration score: 0.948719 | History: [0.827324, 0.827324, 0.891741, 0.891741, 0.948719] | Improvement rate: 14.67% | Stagnant: False
+2025-11-30 23:26:01 | CHECK | Iteration 10 | Best score: 0.948719 | Iteration score: 0.834914 | History: [0.827324, 0.891741, 0.891741, 0.948719, 0.948719] | Improvement rate: 14.67% | Stagnant: False
+2025-11-30 23:26:28 | CHECK | Iteration 11 | Best score: 0.948719 | Iteration score: 0.883011 | History: [0.891741, 0.891741, 0.948719, 0.948719, 0.948719] | Improvement rate: 6.39% | Stagnant: False
+2025-11-30 23:26:54 | CHECK | Iteration 9 | Best score: 0.948719 | Iteration score: 0.771086 | History: [0.891741, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 6.39% | Stagnant: False
+2025-11-30 23:27:04 | CHECK | Iteration 12 | Best score: 0.948719 | Iteration score: 0.788588 | History: [0.948719, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 0.00% | Stagnant: True
+2025-11-30 23:27:04 | STAGNATION DETECTED | Iteration 12 | Best score: 0.948719
+2025-11-30 23:27:04 | PARADIGMS_GENERATION_STARTED | Iteration: 12 | Best score: 0.948719
+2025-11-30 23:27:04 | STAGNATION_STATE_CHANGED | Iteration 12 | Was stagnant: False → Now stagnant: True
+2025-11-30 23:27:04 | PARADIGMS_GENERATION_FAILED | Config not found: /home/eecs/mert_cemri/Shubham_AutoEvolve/autoevolve/examples/circle_packing/config.yaml
+2025-11-30 23:27:41 | CHECK | Iteration 8 | Best score: 0.948719 | Iteration score: 0.794239 | History: [0.948719, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 0.00% | Stagnant: True
+2025-11-30 23:28:08 | CHECK | Iteration 14 | Best score: 0.948719 | Iteration score: 0.788389 | History: [0.948719, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 0.00% | Stagnant: True
+2025-11-30 23:29:07 | CHECK | Iteration 13 | Best score: 0.948719 | Iteration score: 0.000000 | History: [0.948719, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 0.00% | Stagnant: True
+2025-11-30 23:29:29 | CHECK | Iteration 17 | Best score: 0.948719 | Iteration score: 0.537621 | History: [0.948719, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 0.00% | Stagnant: True
+2025-11-30 23:30:26 | CHECK | Iteration 18 | Best score: 0.948719 | Iteration score: 0.876254 | History: [0.948719, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 0.00% | Stagnant: True
+2025-11-30 23:30:55 | CHECK | Iteration 16 | Best score: 0.948719 | Iteration score: 0.071133 | History: [0.948719, 0.948719, 0.948719, 0.948719, 0.948719] | Improvement rate: 0.00% | Stagnant: True

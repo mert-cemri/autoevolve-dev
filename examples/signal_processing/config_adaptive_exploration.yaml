@@ -30,9 +30,17 @@ prompt:
 database:
   population_size: 80
   archive_size: 10
-  num_islands: 4
+  num_islands: 1
   elite_selection_ratio: 0.15
   exploitation_ratio: 0.65
+  feature_bins: 10 
+
+  # Adaptive binning settings
+  use_adaptive_binning: true
+  adaptive_binning_interval: 10
+  adaptive_binning_min_activity: 10
+  track_failed_attempts_in_activity: false
+  allow_equal_fitness_replacement: false  
 
   # Adaptive exploration settings
   use_adaptive_search: true

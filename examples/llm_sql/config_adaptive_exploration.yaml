@@ -6,7 +6,7 @@
 # - Sibling context for prompts
 # - Multiple seed parents per island
 
-max_iterations: 100
+max_iterations: 200
 checkpoint_interval: 10
 log_level: "INFO"
 
@@ -88,10 +88,18 @@ prompt:
 # Database configuration - FULL ADAPTIVE EXPLORATION
 database:
   population_size: 50
-  archive_size: 5
-  num_islands: 3
+  archive_size: 10
+  num_islands: 1
   elite_selection_ratio: 0.2
   exploitation_ratio: 0.7
+  feature_bins: 10 
+
+  # Adaptive binning settings
+  use_adaptive_binning: true
+  adaptive_binning_interval: 10
+  adaptive_binning_min_activity: 10
+  track_failed_attempts_in_activity: true
+  allow_equal_fitness_replacement: false
 
   # Adaptive exploration settings
   use_adaptive_search: true

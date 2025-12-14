@@ -349,7 +349,7 @@ class ProgramDatabase:
                     self.islands[island_idx].discard(program.id)
                     self.archive.discard(program.id)
                     logger.debug(f"Removed program {program.id} from database (did not replace MAP-Elites cell)")
-                    
+
                     # Track failed attempt with lower weight (0.5) to show model is trying this bin
                     # This helps identify bins that need rebinning even if they're not successfully occupied
                     if self.use_adaptive_binning and self.track_failed_attempts_in_activity:
