@@ -97,6 +97,86 @@ problem_type_techniques:
         FULL ratio directly (numerator/denominator), NOT just the numerator. For MIN-MAX ratio: 
         binary search on target + greedy placement + local improvements (swaps).
 
+    - id: geometric_point_placement
+      condition: "For point placement/packing problems (Heilbronn, circle packing, kissing number)"
+      guidance: |
+        **CRITICAL FOR GEOMETRIC OPTIMIZATION:** These problems require finding optimal point configurations.
+        
+        **MOST EFFECTIVE APPROACHES:**
+        1. **scipy.optimize.minimize with SLSQP or trust-constr** - Optimize ALL point coordinates jointly
+           as a flat array [x1,y1,x2,y2,...]. Use multiple random restarts (10-50) to escape local optima.
+        2. **scipy.optimize.basinhopping** - Global optimization with local minimization. Excellent for
+           escaping local optima in geometric problems. Use with minimizer_kwargs={'method': 'SLSQP'}.
+        3. **scipy.optimize.differential_evolution** - Population-based global optimizer. Good for
+           finding diverse solutions. Works well with bounds constraints.
+        
+        **GEOMETRIC CONSTRUCTIONS TO TRY:**
+        - Lattice-based initialization (triangular lattice, hexagonal grid) then local refinement
+        - Symmetric arrangements (rotational symmetry, reflection symmetry) - reduce variables
+        - Low-discrepancy sequences (Halton, Sobol, Hammersley) as starting points
+        
+        **KEY INSIGHTS:**
+        - Start from MULTIPLE initial configurations (not just one)
+        - Use scipy.spatial.distance.pdist for efficient pairwise distance computation
+        - For min-max problems: optimize the worst case directly, or use minimax formulation
+        - Boundary handling: project back to feasible region after each step
+        
+        **AVOID:** Simple local search without restarts, genetic algorithms, custom implementations.
+
+    - id: convex_geometry
+      condition: "For problems involving convex regions, triangles, or polygons"
+      guidance: |
+        **CONVEX GEOMETRY TECHNIQUES:**
+        
+        1. **Barycentric coordinates** - Represent points inside triangles as (w1,w2,w3) with w1+w2+w3=1.
+           Easier to enforce feasibility than Cartesian (x,y).
+        2. **scipy.spatial.ConvexHull** - Find convex hull, useful for boundary constraints
+        3. **scipy.spatial.Delaunay** - Triangulation for mesh-based approaches
+        
+        **FOR HEILBRONN-TYPE PROBLEMS (maximize minimum triangle area):**
+        - Objective: max(min over all triplets of triangle_area)
+        - Use scipy.optimize.minimize with negative min_area as objective
+        - Compute areas efficiently: 0.5 * |x1(y2-y3) + x2(y3-y1) + x3(y1-y2)|
+        - itertools.combinations(points, 3) for all triplets
+        
+        **FOR PACKING PROBLEMS (maximize coverage or minimize overlap):**
+        - scipy.optimize.minimize to position circles/objects
+        - Constraints: non-overlap (distance > sum of radii), boundary containment
+        
+        **SYMMETRY EXPLOITATION:**
+        - If optimal solution likely has symmetry, parameterize with fewer variables
+        - For n points with 3-fold symmetry: optimize n/3 points, replicate by rotation
+
+    - id: minimax_optimization  
+      condition: "For minimax problems (maximize minimum or minimize maximum)"
+      guidance: |
+        **MINIMAX FORMULATION:**
+        
+        Convert max-min to standard optimization:
+        - Introduce auxiliary variable t representing the minimum
+        - Maximize t subject to: all values >= t
+        
+        **IMPLEMENTATION WITH scipy.optimize.minimize:**
+        ```
+        def objective(x):
+            points = x[:-1].reshape(-1, 2)  # Last var is auxiliary
+            t = x[-1]
+            # Negative because we minimize
+            return -t
+        
+        def constraint_i(x, i, j, k):
+            # area(i,j,k) >= t
+            return triangle_area(points[i], points[j], points[k]) - t
+        ```
+        
+        **ALTERNATIVE: Direct min computation**
+        - Compute all pairwise values, take min, negate for maximize
+        - Simpler but may have gradient issues at non-smooth points
+        
+        **SMOOTHING TRICK:**
+        - Use log-sum-exp approximation: min(x) ≈ -1/α * log(Σ exp(-α*xi))
+        - Makes objective differentiable, easier to optimize
+
 # =============================================================================
 # LIBRARY RECOMMENDATIONS
 # =============================================================================

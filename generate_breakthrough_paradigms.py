@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -276,6 +277,35 @@ Generate 2-3 breakthrough ideas of DIFFERENT TYPES that can improve the score.
 
 ### Proven Effective Techniques
 
+**For Geometric Point Placement Problems** (Heilbronn triangle, circle packing, kissing number, point configurations):
+**CRITICAL - These require global optimization with multiple restarts:**
+1. **scipy.optimize.basinhopping** - Best for escaping local optima. Use with `minimizer_kwargs={'method': 'SLSQP'}` and `niter=50-100`. This is the KEY to breakthrough!
+2. **scipy.optimize.differential_evolution** - Population-based global optimizer. Good diversity of solutions.
+3. **scipy.optimize.minimize with SLSQP + MULTIPLE RESTARTS** - Run from 20-50 different random initial configurations, keep best.
+
+**KEY GEOMETRIC INSIGHTS:**
+- Optimize ALL point coordinates jointly as flat array [x1,y1,x2,y2,...,xn,yn]
+- Use scipy.spatial.distance.pdist for efficient pairwise computations
+- For minimax (maximize minimum): negate the min value as objective
+- Lattice initialization (triangular/hexagonal grid) often provides good starting points
+- Symmetric arrangements can dramatically reduce search space
+
+**WHEN SCORE IS ALREADY HIGH (98%+):** The solution is near-optimal. To push to 100%:
+- Consider trying a different global optimizer (if using differential_evolution, try dual_annealing or shgo)
+- Consider increasing optimizer effort: maxiter=2000, popsize=30, more restarts
+- Consider running with multiple seeds and keeping the best result
+- Consider using the current solution's coordinates as initialization instead of random starts
+
+**For Minimax Problems** (maximize minimum area/distance, minimize maximum cost):
+- Use auxiliary variable formulation: max t s.t. all_values >= t
+- Or direct: `objective = -min(all_values)` (negate for minimization)
+- Smoothing trick: `min(x) ≈ -log(sum(exp(-α*x)))/α` makes gradients smoother
+
+**For Convex Region Constraints** (points inside triangle/polygon):
+- Barycentric coordinates (w1,w2,w3 with sum=1, all>=0) enforce feasibility naturally
+- Project infeasible points back to boundary after each optimization step
+- scipy.spatial.ConvexHull for boundary detection
+
 **For Repair/Reconstruction Problems** (evaluator compares to ground truth):
 Use heuristic-based approaches that exploit structural relationships. A complete repair approach should: (1) **detect** violations by checking structural constraints, (2) **correct** violations using simple heuristics (averaging, interpolation, copying from consistent parts), (3) **estimate confidence** from data consistency. **Key insight:** Optimization solvers often fail on repair problems because they over-constrain - prefer rule-based heuristics.
 
@@ -314,7 +344,23 @@ def build_library_section() -> str:
 - If no specific libraries, use: numpy, scipy.*, pandas (if DataFrames used)
 
 **Effective Techniques:**
-- `scipy.optimize.minimize` - constrained continuous optimization
+
+**FOR GLOBAL OPTIMIZATION (escaping local optima - KEY for geometric problems):**
+- `scipy.optimize.basinhopping` - **BEST for point placement/packing** - combines local optimization with random jumps to escape local optima. Use niter=50-100.
+- `scipy.optimize.differential_evolution` - population-based global optimizer, good for diverse exploration
+- `scipy.optimize.dual_annealing` - simulated annealing variant, good for rough landscapes
+- `scipy.optimize.shgo` - simplicial homology global optimization
+
+**FOR LOCAL OPTIMIZATION:**
+- `scipy.optimize.minimize` - constrained continuous optimization (SLSQP, trust-constr methods)
+
+**FOR GEOMETRIC COMPUTATIONS:**
+- `scipy.spatial.distance.pdist` - efficient pairwise distances
+- `scipy.spatial.ConvexHull` - convex hull computation
+- `scipy.spatial.Delaunay` - triangulation
+- `itertools.combinations` - enumerate all point triplets/pairs
+
+**FOR OTHER PROBLEMS:**
 - `scipy.signal` (medfilt, savgol_filter, wiener) - robust filtering/noise reduction
 - `numpy.argsort` - ordering/sequencing, priority-based greedy assignment
 - `numpy.linalg.eig` - spectral ranking for global ordering
@@ -323,7 +369,6 @@ def build_library_section() -> str:
 - `scipy.optimize.linear_sum_assignment` - one-to-one assignment (Hungarian algorithm)
 - `numpy.percentile` - robust threshold-based allocation
 - `numpy.argpartition` - efficient top-K selection
-- `itertools.combinations` - pairwise swaps and local search
 
 **AVOID:** DEAP, genetic algorithm libraries, domain-specific complex libraries, custom research algorithms, or any library requiring additional `pip install`
 """
@@ -574,12 +619,36 @@ async def generate_paradigms(
     elif "```" in response_text:
         response_text = response_text.split("```")[1].split("```")[0].strip()
     
+    # Try to fix common JSON issues before parsing
+    # Replace unescaped backslashes that aren't part of valid escape sequences
+    # This is a heuristic - try to fix common issues
+    response_text_cleaned = response_text
+    
     try:
-        paradigms = json.loads(response_text.strip())
+        paradigms = json.loads(response_text_cleaned.strip())
     except json.JSONDecodeError as e:
-        print(f"ERROR: Failed to parse JSON: {e}")
-        print(f"Response (first 500 chars): {response_text[:500]}")
-        raise ValueError(f"Failed to parse JSON response: {e}")
+        # Try to fix common JSON issues
+        # Remove trailing commas
+        response_text_cleaned = re.sub(r',\s*}', '}', response_text_cleaned)
+        response_text_cleaned = re.sub(r',\s*]', ']', response_text_cleaned)
+        
+        # Try parsing again
+        try:
+            paradigms = json.loads(response_text_cleaned.strip())
+        except json.JSONDecodeError:
+            # Last resort: try to extract JSON array using regex
+            json_match = re.search(r'\[.*\]', response_text_cleaned, re.DOTALL)
+            if json_match:
+                try:
+                    paradigms = json.loads(json_match.group(0))
+                except json.JSONDecodeError:
+                    print(f"ERROR: Failed to parse JSON after cleanup: {e}")
+                    print(f"Response (first 500 chars): {response_text[:500]}")
+                    raise ValueError(f"Failed to parse JSON response: {e}")
+            else:
+                print(f"ERROR: Failed to parse JSON: {e}")
+                print(f"Response (first 500 chars): {response_text[:500]}")
+                raise ValueError(f"Failed to parse JSON response: {e}")
     
     if not isinstance(paradigms, list):
         raise ValueError(f"Expected list, got {type(paradigms)}")

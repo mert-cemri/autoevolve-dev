@@ -49,6 +49,13 @@ def validate_packing_radii(radii: np.ndarray) -> None:
             raise ValueError(f"Circle {i} has nan radius")
 
 
+def validate_no_nan(circles: np.ndarray) -> None:
+    """Check that no circle has NaN position or radius."""
+    if np.any(np.isnan(circles)):
+        nan_rows = np.where(np.any(np.isnan(circles), axis=1))[0]
+        raise ValueError(f"Circles {nan_rows.tolist()} have NaN values")
+
+
 def validate_packing_overlap_wtol(circles: np.ndarray, tol: float = 1e-6) -> None:
     n = len(circles)
     for i in range(n):
@@ -96,6 +103,8 @@ def evaluate(program_path: str):
                 f"Invalid shapes: circles = {circles.shape}, expected {(NUM_CIRCLES,3)}"
             )
 
+        # Check for NaN values first (critical - NaN breaks other validations)
+        validate_no_nan(circles)
         validate_packing_radii(circles[:, -1])
         validate_packing_overlap_wtol(circles, TOL)
         validate_packing_inside_rect_wtol(circles, TOL)

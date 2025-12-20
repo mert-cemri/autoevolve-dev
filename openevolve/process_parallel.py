@@ -10,6 +10,12 @@ import pickle
 import signal
 import time
 from concurrent.futures import ProcessPoolExecutor, Future, TimeoutError as FutureTimeoutError
+
+# Use 'spawn' instead of 'fork' to avoid CUDA/JAX issues with forked processes
+try:
+    mp.set_start_method('spawn', force=True)
+except RuntimeError:
+    pass  # Already set
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -411,10 +417,21 @@ def _run_iteration_worker(
                 if not error_msg:
                     error_msg = str(child_metrics.get("error", "")) or "Evaluation failed"
                 
+                # Build enhanced error context with self-diagnosis guidance
                 if child_metrics.get("timeout"):
-                    error_context = f"Evaluation timed out after {_worker_config.evaluator.timeout}s. {error_msg if error_msg != 'Evaluation failed' else ''}"
+                    base_error = f"Evaluation timed out after {_worker_config.evaluator.timeout}s. {error_msg if error_msg != 'Evaluation failed' else ''}"
                 else:
-                    error_context = f"Evaluation error: {error_msg}"
+                    base_error = f"Evaluation error: {error_msg}"
+                
+                # Add structured reasoning guidance for better retry success
+                error_context = f"""{base_error}
+
+IMPORTANT - Before generating new code, think carefully:
+1. What constraint or validation in the evaluator did this code violate?
+2. What specific part of your code caused this failure?
+3. What is the MINIMAL change needed to fix this?
+
+Generate corrected code that addresses the root cause."""
                 
                 logger.debug(f"Iteration {iteration} attempt {retry_attempt + 1} failed with error, retrying...")
                 continue
